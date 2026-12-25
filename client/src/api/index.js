@@ -90,6 +90,8 @@ export const payDue = (payment) =>
 // Owner only. `charges` is [{ studentId, periodStart }]; both return the updated students.
 export const removeDues = (charges) => api.post("/dues/remove", { charges }).then(handle).catch(err);
 export const restoreDues = (charges) => api.post("/dues/restore", { charges }).then(handle).catch(err);
+// Ticks invoices as sent to the student's contact (sent: false unticks them).
+export const setDuesSent = (charges, sent) => api.patch("/dues/sent", { charges, sent }).then(handle).catch(err);
 
 // Leads
 export const getLeads = () => api.get("/leads").then(handle).catch(err);
@@ -113,3 +115,38 @@ export const deletePaymentHistory = (id) => api.delete(`/payment-history/${id}`)
 // Data management
 export const resetData = () => api.delete("/data/reset").then(handle).catch(err);
 export const importData = (data) => api.post("/data/import", data).then(handle).catch(err);
+
+// Lesson reports (RRD) — owner and student admins.
+// Each class with its RRD Google Sheet link ("" when none yet).
+export const getRrdSheets = () => api.get("/rrd/sheets").then(handle).catch(err);
+// Sets, changes or (with "") removes a class's RRD sheet link.
+export const saveRrdSheet = (batchId, sheetUrl) => api.put(`/rrd/sheets/${batchId}`, { sheetUrl }).then(handle).catch(err);
+// Whether reports can run yet (and, for the owner, what is missing).
+export const getRrdSetup = () => api.get("/rrd/setup").then(handle).catch(err);
+// The new-report form's choices: classes (with whether their sheet is linked) and teachers.
+export const getRrdOptions = () => api.get("/rrd/options").then(handle).catch(err);
+export const getRrdReports = (params) => api.get("/rrd/reports", { params }).then(handle).catch(err);
+export const getRrdReport = (id) => api.get(`/rrd/reports/${id}`).then(handle).catch(err);
+// { batchId, classDate, teacherName, fileName, size, mime } — then upload the file in pieces.
+export const createRrdReport = (data) => api.post("/rrd/reports", data).then(handle).catch(err);
+export const getRrdUploadOffset = (id) => api.get(`/rrd/reports/${id}/upload`).then(handle).catch(err);
+// One piece of the recording, sent same-origin as raw bytes (no preflight); long timeout.
+export const putRrdUploadPiece = (id, part, offset, blob) =>
+  api.put(`/rrd/reports/${id}/upload`, blob, { params: { part, offset }, timeout: 120000, headers: { "Content-Type": "application/octet-stream" } }).then(handle).catch(err);
+export const replaceRrdRecording = (id, data) => api.post(`/rrd/reports/${id}/replace`, data, { timeout: 60000 }).then(handle).catch(err);
+export const saveRrdServiceAccount = (json) => api.put("/rrd/service-account", { json }, { timeout: 45000 }).then(handle).catch(err);
+export const deleteRrdServiceAccount = () => api.delete("/rrd/service-account").then(handle).catch(err);
+export const getRrdMyKey = () => api.get("/rrd/my-key").then(handle).catch(err);
+export const saveRrdMyKey = (data) => api.put("/rrd/my-key", data, { timeout: 45000 }).then(handle).catch(err);
+export const deleteRrdMyKey = () => api.delete("/rrd/my-key").then(handle).catch(err);
+export const restartRrdUpload = (id) => api.post(`/rrd/reports/${id}/reupload`).then(handle).catch(err);
+export const retryRrdReport = (id) => api.post(`/rrd/reports/${id}/retry`).then(handle).catch(err);
+export const deleteRrdReport = (id) => api.delete(`/rrd/reports/${id}`).then(handle).catch(err);
+export const flagRrdReport = (id, note) => api.post(`/rrd/reports/${id}/flags`, { note }).then(handle).catch(err);
+export const getRrdManagers = () => api.get("/rrd/managers").then(handle).catch(err);
+export const saveRrdManagers = (managers) => api.put("/rrd/managers", { managers }).then(handle).catch(err);
+export const undoRrdReport = (id) => api.post(`/rrd/reports/${id}/undo`, {}, { timeout: 60000 }).then(handle).catch(err);
+export const confirmRrdReport = (id) => api.post(`/rrd/reports/${id}/confirm`, {}, { timeout: 60000 }).then(handle).catch(err);
+// The transcript as a Blob, fetched with the login token and saved by the page.
+export const downloadRrdTranscript = (id) =>
+  api.get(`/rrd/reports/${id}/transcript`, { responseType: "blob", timeout: 60000 }).then(handle).catch(err);

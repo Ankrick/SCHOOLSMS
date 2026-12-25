@@ -71,7 +71,7 @@ export default function Login({ onSuccess }) {
       >
         <div style={{ fontSize: 22, fontWeight: 700, color: BRAND.crimson, marginBottom: 4 }}>TITAN</div>
         <div style={{ fontSize: 12, color: BRAND.grey, marginBottom: 24, letterSpacing: "1px", textTransform: "uppercase" }}>
-          Learning Center — Admin Login
+          Learning Center · Admin Login
         </div>
 
         {error && (

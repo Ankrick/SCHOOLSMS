@@ -7,6 +7,7 @@ const { requireRole } = require("../middleware/roleGuard");
 // an invoice records an exception to the student's schedule, and is the owner's alone.
 router.get("/", ctrl.getDues);
 router.patch("/pay", ctrl.payDue);
+router.patch("/sent", ctrl.setSent);
 router.post("/remove", requireRole("owner"), ctrl.removeDues);
 router.post("/restore", requireRole("owner"), ctrl.restoreDues);
 

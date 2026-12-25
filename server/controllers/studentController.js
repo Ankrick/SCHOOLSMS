@@ -193,7 +193,7 @@ async function writeRegistration({ student, enrollment, settings, batchById, pai
     studentEmail: student.email || "",
     nameBurmese: student.nameBurmese || "",
     batchId: enrollment.batchId || "",
-    batchName: batch ? batch.name : "—",
+    batchName: batch ? batch.name : "-",
     amount: charge.amount,
     paidDate,
     periodStart: charge.periodStart,
@@ -202,7 +202,7 @@ async function writeRegistration({ student, enrollment, settings, batchById, pai
     kind: "registration",
     // Numbered 0 so it sits before the invoice payments without renumbering them.
     paymentCount: 0,
-    notes: charge.label ? `Registration — ${charge.label.toLowerCase()}` : "Registration — first month",
+    notes: charge.label ? `Registration: ${charge.label.toLowerCase()}` : "Registration: first month",
   };
   if (existing) {
     existing.set(fields);

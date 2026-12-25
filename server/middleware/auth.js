@@ -18,7 +18,7 @@ function auth(req, res, next) {
   // Tokens last 7 days, so one issued to a retired role (the old admin / students_admin
   // logins) would otherwise keep reading students until it expired.
   if (!ROLES.includes(req.user.role)) {
-    return res.status(401).json({ message: "This login is no longer in use — please sign in again" });
+    return res.status(401).json({ message: "This login is no longer in use. Please sign in again." });
   }
   next();
 }

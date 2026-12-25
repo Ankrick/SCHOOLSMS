@@ -53,6 +53,15 @@ app.use("/api/settings", auth, requireRole(...MANAGE_FINANCE), require("./routes
 app.use("/api/teachers", auth, requireRole("owner"), require("./routes/teachers"));
 app.use("/api/leads", auth, requireRole("owner"), require("./routes/leads"));
 app.use("/api/data", auth, requireRole("owner"), require("./routes/data"));
+// Lesson reports (RRD): roles are checked per route inside the router. The worker that
+// transcribes and analyses uploads runs in this process; without its keys it waits idle and
+// the Lesson Reports tab says what is missing.
+app.use("/api/rrd", auth, require("./routes/rrd"));
+require("./rrd/worker").start();
+require("./rrd/serviceAccountStore").load().then(() => {
+  const rrd = require("./rrd/config").setupStatus();
+  if (!rrd.ready) console.warn(`Lesson reports not set up. Missing: ${rrd.missing.join("; ")}`);
+});
 
 app.use(errorHandler);
 

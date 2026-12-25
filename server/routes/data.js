@@ -9,9 +9,9 @@ const PaymentHistory = require("../models/PaymentHistory");
 const { enrollmentsOf, enrollmentIdOfPayment, studentJSON, LEGACY_FIELDS } = require("../utils/enrollments");
 
 const DEFAULT_BATCHES = [
-  { name: "CIE 0478 — Sat/Mon", syllabus: "CIE", days: "Sat & Mon", maxStudents: 15, fee: 180000 },
-  { name: "Edexcel 4CP0 Batch 3 — Wed/Sun", syllabus: "Edexcel", days: "Wed & Sun", maxStudents: 15, fee: 180000 },
-  { name: "CIE Oct/Nov 2026 — Wed/Thu", syllabus: "CIE", days: "Wed & Thu", maxStudents: 15, fee: 180000 },
+  { name: "CIE 0478 Sat/Mon", syllabus: "CIE", days: "Sat & Mon", maxStudents: 15, fee: 180000 },
+  { name: "Edexcel 4CP0 Batch 3 Wed/Sun", syllabus: "Edexcel", days: "Wed & Sun", maxStudents: 15, fee: 180000 },
+  { name: "CIE Oct/Nov 2026 Wed/Thu", syllabus: "CIE", days: "Wed & Thu", maxStudents: 15, fee: 180000 },
 ];
 
 // DELETE /api/data/reset

@@ -16,6 +16,7 @@
 
 import { useState, useEffect, useMemo, Fragment } from "react";
 import { SlipFields, SlipMissingNote, emptySlipPayment, isSlipComplete } from "./PaymentSlip";
+import { FbLink, fbUrl } from "./FbLink";
 import { planSummary } from "../paymentPlan";
 import { today } from "../dates";
 import { getNewStudentsPerMonth } from "../api";
@@ -108,7 +109,7 @@ const STRIKE_MAX = 3;
 
 const fmtMMK = (n) => new Intl.NumberFormat("en-US").format(n) + " MMK";
 const fmtDate = (d) =>
-  d ? new Date(d).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" }) : "—";
+  d ? new Date(d).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" }) : "-";
 const fmtDateInput = (d) => (d ? new Date(d).toISOString().split("T")[0] : "");
 // Add `n` calendar months, clamping to the month's last day — the same arithmetic the server
 // bills with, so suggested installment dates land where monthly billing would.
@@ -179,7 +180,7 @@ function EmptyState({ icon, message, action }) {
 // One student as seen from one of their batches: the billing shown is that batch's, and any
 // other batches they attend are named underneath.
 function StudentDetailCard({ student, enrollment, batch, otherBatches, readOnly, onEdit, onDelete, onAddStrike, onRemoveStrike }) {
-  // Exactly these rows, always shown in this order — a missing one reads "—" rather than
+  // Exactly these rows, always shown in this order — a missing one reads "-" rather than
   // vanishing, so every card lines up and a gap is obvious. Everything else lives in Edit.
   // Read-only (operator) cards show contact details only; billing never reaches them.
   const billing = enrollment.billingStartDate || enrollment.enrolledDate;
@@ -191,6 +192,7 @@ function StudentDetailCard({ student, enrollment, batch, otherBatches, readOnly,
     : [
         ["Student Telegram", student.telegram],
         ["Guardian fb contact", student.invoiceContact],
+        ["Guardian fb link", student.parentFacebook ? <FbLink value={student.parentFacebook} /> : null],
         ["Billing Date", billing ? fmtDate(billing) : null],
         ["Payment Plan", planSummary(enrollment, batch)],
       ];
@@ -222,7 +224,7 @@ function StudentDetailCard({ student, enrollment, batch, otherBatches, readOnly,
             <div style={{ color: BRAND.grey, fontSize: 11, textTransform: "uppercase", letterSpacing: "0.5px", paddingTop: 2 }}>
               {label}
             </div>
-            <div>{value || <span style={{ color: BRAND.grey }}>—</span>}</div>
+            <div>{value || <span style={{ color: BRAND.grey }}>-</span>}</div>
           </Fragment>
         ))}
       </div>
@@ -428,7 +430,7 @@ const normName = (n) => (n || "").toLowerCase().replace(/\s+/g, " ").trim();
 function formFrom(student, addBatchId) {
   if (!student) {
     return {
-      name: "", nameBurmese: "", telegram: "", invoiceContact: "", parentPhone: "", notes: "",
+      name: "", nameBurmese: "", telegram: "", invoiceContact: "", parentFacebook: "", parentPhone: "", notes: "",
       subject: "Computer Science", status: "Active", strikes: 0,
       enrollments: [newEnrollment()],
     };
@@ -473,7 +475,7 @@ function EnrollmentCard({ enrollment: e, index, batches, takenBatchIds, anchor, 
         <div style={S.formGroup}>
           <label style={S.formLabel}>Batch *</label>
           <select style={S.select} value={e.batchId} onChange={(ev) => set("batchId", ev.target.value)} disabled={disabled}>
-            <option value="">— No batch —</option>
+            <option value="">No batch</option>
             {batches.map((b) => (
               <option key={b.id} value={b.id} disabled={b.id !== e.batchId && takenBatchIds.has(b.id)}>{b.name}</option>
             ))}
@@ -607,7 +609,7 @@ function StudentFormBody({ student, correcting, batches, allStudents, initialBat
     <Modal title={title} onClose={onClose} contentStyle={{ maxWidth: 640 }}>
       {correcting && (
         <div style={{ ...S.card, background: BRAND.cream, padding: "10px 14px", fontSize: 13, marginBottom: 16 }}>
-          Fix anything entered wrongly. Saving updates the student and the receipt — Payment History shows the corrected one.
+          Saving updates the student and the receipt.
         </div>
       )}
 
@@ -621,7 +623,7 @@ function StudentFormBody({ student, correcting, batches, allStudents, initialBat
           {sameName.map((s) => (
             <div key={s.id} style={{ ...S.flexBetween, gap: 8, flexWrap: "wrap" }}>
               <span>
-                <strong>{s.name}</strong> is already a student — {(s.enrollments || []).map((e) => batchName(e.batchId)).join(", ")}
+                <strong>{s.name}</strong> is already in {(s.enrollments || []).map((e) => batchName(e.batchId)).join(", ")}
                 {s.invoiceContact ? ` · contact ${s.invoiceContact}` : ""}
               </span>
               <button type="button" style={S.btn("small")} onClick={() => onSwitchToExisting(s, form.enrollments[0]?.batchId)}>
@@ -636,6 +638,15 @@ function StudentFormBody({ student, correcting, batches, allStudents, initialBat
         <div style={S.formGroup}>
           <label style={S.formLabel}>Guardian fb contact</label>
           <input style={S.input} value={form.invoiceContact || ""} onChange={(e) => set("invoiceContact", e.target.value)} placeholder="Who finance sends the invoice to" />
+        </div>
+        <div style={S.formGroup}>
+          <label style={S.formLabel}>Guardian fb link</label>
+          <input style={S.input} value={form.parentFacebook || ""} onChange={(e) => set("parentFacebook", e.target.value)} placeholder="facebook.com/… or m.me/…" inputMode="url" />
+          {form.parentFacebook?.trim() && (
+            <div style={{ fontSize: 12, marginTop: 4, color: BRAND.orange }}>
+              {fbUrl(form.parentFacebook) ? <FbLink value={form.parentFacebook} label="Test link ↗" /> : "Not a Facebook link, so it won't be clickable."}
+            </div>
+          )}
         </div>
         <div style={S.formGroup}><label style={S.formLabel}>Parent Phone</label><input style={S.input} value={form.parentPhone || ""} onChange={(e) => set("parentPhone", e.target.value)} /></div>
         {!isNew && !correcting && (
@@ -717,7 +728,7 @@ function StudentForm({ student, batches, allStudents, initialBatchId, addBatchId
   if (stage.receipts) {
     const { receipts, saved: savedStudent } = stage;
     return (
-      <Modal title={`Receipt${receipts.length > 1 ? "s" : ""} — ${savedStudent.name}`} onClose={onClose}>
+      <Modal title={`Receipt${receipts.length > 1 ? "s" : ""}: ${savedStudent.name}`} onClose={onClose}>
         {receipts.map((p, i) => (
           <div key={p.id} style={i ? { marginTop: 24, paddingTop: 24, borderTop: `1px solid ${BRAND.border}` } : undefined}>
             {receiptRenderer(p)}
@@ -787,7 +798,7 @@ function BatchForm({ batch, teachers = [], onSave, onClose }) {
     <Modal title={batch ? "Edit Batch" : "Add Batch"} onClose={onClose}>
       <div style={S.formGroup}>
         <label style={S.formLabel}>Batch Name *</label>
-        <input style={S.input} value={form.name} onChange={(e) => set("name", e.target.value)} placeholder="e.g. CIE 0478 — Sat/Mon" />
+        <input style={S.input} value={form.name} onChange={(e) => set("name", e.target.value)} placeholder="e.g. CIE 0478 Sat/Mon" />
       </div>
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }} className="preview-grid">
         <div style={S.formGroup}>
@@ -806,7 +817,7 @@ function BatchForm({ batch, teachers = [], onSave, onClose }) {
             <div style={S.formGroup}>
               <label style={S.formLabel}>Teacher</label>
               <select style={S.select} value={form.teacherId || ""} onChange={(e) => set("teacherId", e.target.value)}>
-                <option value="">— Unassigned —</option>
+                <option value="">Unassigned</option>
                 {teachers.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
               </select>
             </div>
@@ -933,7 +944,6 @@ export function NewStudentsPage({ showMoney = false }) {
   const header = (
     <>
       <div style={S.pageTitle} className="page-title">New Students</div>
-      <div style={S.pageDesc}>Who joined each month and which batch they are in</div>
     </>
   );
 
@@ -1080,6 +1090,7 @@ function SearchResults({ entries, batchName, readOnly, onEdit, onDelete, onOpenB
             <div style={{ fontSize: 12, color: BRAND.grey, marginTop: 6, display: "flex", gap: 14, flexWrap: "wrap" }}>
               {s.telegram && <span>Telegram {s.telegram}</span>}
               {!readOnly && s.invoiceContact && <span>Guardian {s.invoiceContact}</span>}
+              {!readOnly && s.parentFacebook && <FbLink value={s.parentFacebook} />}
               {s.parentPhone && <span>Parent phone {s.parentPhone}</span>}
             </div>
           </div>
@@ -1207,7 +1218,6 @@ export function StudentsPage({
   return (
     <div>
       <div style={S.pageTitle} className="page-title">Students</div>
-      <div style={S.pageDesc}>Every batch and who is in it — open a batch for full student details</div>
 
       <div style={S.toolbar} className="toolbar">
         <div style={S.searchBox}>
@@ -1236,7 +1246,7 @@ export function StudentsPage({
         <div style={S.card} className="card">
           <EmptyState
             icon="🎓"
-            message={readOnly ? "No batches yet" : "No batches yet — create one to start placing students"}
+            message={readOnly ? "No batches yet" : "No batches yet"}
             action={!readOnly && <button style={S.btn("gold")} onClick={() => setShowAddBatch(true)}>Add First Batch</button>}
           />
         </div>
@@ -1308,7 +1318,7 @@ export function StudentsPage({
                 <div style={{ marginTop: 12, borderTop: `1px solid ${BRAND.border}`, paddingTop: 12 }}>
                   <div style={{ ...S.flexBetween, gap: 8, marginBottom: batchStudents.length ? 10 : 0 }}>
                     <span style={{ fontSize: 11, fontWeight: 600, color: BRAND.grey, textTransform: "uppercase", letterSpacing: "0.5px" }}>
-                      Enrolled — {batchStudents.length}
+                      Enrolled ({batchStudents.length})
                     </span>
                     <span style={{ fontSize: 11, color: BRAND.grey }}>⤢</span>
                   </div>

@@ -1,5 +1,6 @@
 const Batch = require("../models/Batch");
 const Student = require("../models/Student");
+const Teacher = require("../models/Teacher");
 
 const OPERATOR_BATCH_FIELDS = "name syllabus days maxStudents examSession examDate sessionsPerMonth";
 
@@ -48,6 +49,12 @@ exports.deleteBatch = async (req, res, next) => {
         .json({ message: "Cannot delete a batch that has enrolled students." });
     const batch = await Batch.findByIdAndDelete(req.params.id);
     if (!batch) return res.status(404).json({ message: "Batch not found" });
+    // Drop the batch from its teachers; saving recomputes their weekly session total.
+    const teachers = await Teacher.find({ "batchSessions.batchId": req.params.id });
+    for (const t of teachers) {
+      t.batchSessions = t.batchSessions.filter((b) => b.batchId !== req.params.id);
+      await t.save();
+    }
     res.json({ message: "Batch deleted" });
   } catch (err) {
     next(err);

@@ -2,6 +2,7 @@ const Student = require("../models/Student");
 const Batch = require("../models/Batch");
 const Settings = require("../models/Settings");
 const PaymentHistory = require("../models/PaymentHistory");
+const InvoiceSent = require("../models/InvoiceSent");
 const { readSlipPayload, withoutSlipImage } = require("../utils/slip");
 const { nextReference } = require("../utils/reference");
 const { enrollmentsOf, billingSubject, enrollmentIdOfPayment, materialize, studentJSON } = require("../utils/enrollments");
@@ -34,15 +35,15 @@ exports.getDues = async (req, res, next) => {
     if (to < from) return res.status(400).json({ message: "The end month is before the start month." });
 
     const months = monthRange(from, to);
-    const [students, batches, settings, payments] = await Promise.all([
+    const range = { $gte: `${months[0]}-01`, $lte: `${months[months.length - 1]}-32` };
+    const [students, batches, settings, payments, sentRows] = await Promise.all([
       Student.find(),
       Batch.find(),
       Settings.findOne(),
       // Payments are matched on the period they cover, not when they were made — a fee paid
       // late still belongs to its own month.
-      PaymentHistory.find({
-        periodStart: { $gte: `${months[0]}-01`, $lte: `${months[months.length - 1]}-32` },
-      }).select("-slip.image"),
+      PaymentHistory.find({ periodStart: range }).select("-slip.image"),
+      InvoiceSent.find({ periodStart: range }),
     ]);
 
     const batchById = Object.fromEntries(batches.map((b) => [b.id, b]));
@@ -100,7 +101,7 @@ exports.getDues = async (req, res, next) => {
         monthKey: ph.periodStart.slice(0, 7),
         dueDate: ph.periodStart,
         periodIndex: ph.paymentCount,
-        batchName: ph.batchName || "—",
+        batchName: ph.batchName || "-",
       };
 
       byKey.set(key, {
@@ -117,11 +118,12 @@ exports.getDues = async (req, res, next) => {
       });
     }
 
-    const dues = [...byKey.values()].map((due) =>
-      due.status === "Paid"
-        ? due
-        : { ...due, status: unpaidStatus(due.dueDate, todayStr) }
-    );
+    const sentByKey = new Map(sentRows.map((r) => [`${r.studentId}:${r.enrollmentId}:${r.periodStart}`, r]));
+    const dues = [...byKey.values()].map((due) => {
+      const sent = sentByKey.get(due.id);
+      const withSent = { ...due, sent: !!sent, sentAt: sent ? sent.sentAt : null };
+      return due.status === "Paid" ? withSent : { ...withSent, status: unpaidStatus(due.dueDate, todayStr) };
+    });
 
     dues.sort((a, b) => a.dueDate.localeCompare(b.dueDate) || a.studentName.localeCompare(b.studentName));
 
@@ -221,7 +223,7 @@ exports.payDue = async (req, res, next) => {
       studentEmail: student.email || "",
       nameBurmese: student.nameBurmese || "",
       batchId: subject.batchId || "",
-      batchName: batch ? batch.name : "—",
+      batchName: batch ? batch.name : "-",
       invoiceNumber: reference,
       amount: charge.amount,
       paidDate,
@@ -302,6 +304,28 @@ exports.restoreDues = async (req, res, next) => {
     if (error) return res.status(400).json({ message: error });
     const updated = await applyToStudents(targets, "restore");
     res.json({ restored: targets.length, students: updated });
+  } catch (err) {
+    next(err);
+  }
+};
+
+// PATCH /api/dues/sent  { charges: [{ studentId, enrollmentId, periodStart }], sent: true|false }
+//
+// Ticks invoices as sent to the student's contact, or unticks them. Owner and finance.
+exports.setSent = async (req, res, next) => {
+  try {
+    const { error, targets } = await readCharges(req.body);
+    if (error) return res.status(400).json({ message: error });
+    const sent = req.body.sent !== false;
+    const sentBy = (req.user && req.user.username) || "";
+    const sentAt = new Date();
+
+    for (const t of targets) {
+      const key = { studentId: t.student.id, enrollmentId: t.enrollment.id, periodStart: t.periodStart };
+      if (sent) await InvoiceSent.updateOne(key, { $setOnInsert: { ...key, sentAt, sentBy } }, { upsert: true });
+      else await InvoiceSent.deleteOne(key);
+    }
+    res.json({ updated: targets.length, sent, sentAt: sent ? sentAt : null });
   } catch (err) {
     next(err);
   }

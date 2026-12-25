@@ -2,7 +2,9 @@ import { useState, useEffect, useRef, useMemo } from "react";
 import html2canvas from "html2canvas";
 import * as api from "../api";
 import { StudentsPage, NewStudentsPage } from "./StudentsBatches";
+import { LessonReportsPage } from "./LessonReports";
 import { MarkPaidModal, SlipViewer } from "./PaymentSlip";
+import { FbLink } from "./FbLink";
 import { monthlyFeeOf, billedEnrollments } from "../paymentPlan";
 import { today, thisMonth } from "../dates";
 
@@ -33,11 +35,39 @@ const BRAND = {
 
 const CRM_STAGES = ["Prospect", "Lead", "Customer", "Raving Fan"];
 const SUBJECTS = ["Computer Science", "ICT", "Mathematics", "Physics", "Biology", "Chemistry"];
+// Keep in step with server/models/Teacher.js.
+const STAFF_ROLES = [
+  "Operation assistant",
+  "Executive assistant",
+  "Teaching assistant",
+  "Associate teacher",
+  "Main teacher",
+  "Senior teacher",
+  "Sales assistant",
+  "Sales admin",
+  "Sales executive",
+];
+// Roles that teach a class: only these get a subject, a batch or a lesson report.
+const TEACHING_ROLES = ["Teaching assistant", "Associate teacher", "Main teacher", "Senior teacher"];
+// Staff with no role yet were all added as teachers, so they still count as teaching.
+const isTeachingStaff = (t) => !t.role || TEACHING_ROLES.includes(t.role);
+// Keep in step with server/models/Teacher.js: a session is 1.5 h, a month is 4 teaching weeks.
+const SESSION_HOURS = 1.5;
+const WEEKS_PER_MONTH = 4;
+const subjectsOf = (t) => (t.subjects && t.subjects.length ? t.subjects : t.subject ? [t.subject] : []);
+// Only ids of batches that still exist count.
+const batchesOf = (t, batchName) => (t.batchSessions || []).filter((b) => batchName[b.batchId]);
+const sumSessions = (list) => list.reduce((sum, b) => sum + (Number(b.sessionsPerWeek) || 0), 0);
+const hoursPerMonth = (t) => (t.sessionsPerWeek || 0) * SESSION_HOURS * WEEKS_PER_MONTH;
+const hourlyRateOf = (t) => {
+  const h = hoursPerMonth(t);
+  return h > 0 ? Math.round((t.monthlySalary || 0) / h) : 0;
+};
 // Batches live inside the Students tab now, same as every other role's view.
-const TABS = ["Dashboard", "Students", "New Students", "Teachers", "Invoices", "Payment History", "Transactions", "Fee Tracker", "CRM", "Settings"];
+const TABS = ["Dashboard", "Finance", "Students", "New Students", "Lesson Reports", "Staff", "Invoices", "Payment History", "Transactions", "Fee Tracker", "CRM", "Settings"];
 
 const ICONS = {
-  Dashboard: "📊", Students: "🎓", "New Students": "🌱", Teachers: "👩‍🏫", Batches: "📚", Invoices: "🧾", "Payment History": "💳", Transactions: "📸", "Fee Tracker": "🗓️", CRM: "🤝", Settings: "⚙️",
+  Dashboard: "📊", Finance: "💵", Students: "🎓", "New Students": "🌱", "Lesson Reports": "📝", Staff: "👥", Batches: "📚", Invoices: "🧾", "Payment History": "💳", Transactions: "📸", "Fee Tracker": "🗓️", CRM: "🤝", Settings: "⚙️",
   search: "🔍", add: "➕", edit: "✏️", trash: "🗑️", check: "✅", x: "❌",
   warning: "⚠️", clock: "🕐", money: "💰", star: "⭐", fire: "🔥",
   send: "📤", eye: "👁️", download: "⬇️", filter: "🔽",
@@ -46,7 +76,7 @@ const ICONS = {
 // ─── HELPERS ─────────────────────────────────────────────────────
 const fmtMMK = (n) => new Intl.NumberFormat("en-US").format(n) + " MMK";
 const fmtDate = (d) =>
-  d ? new Date(d).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" }) : "—";
+  d ? new Date(d).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" }) : "-";
 const fmtDateInput = (d) => (d ? new Date(d).toISOString().split("T")[0] : "");
 const monthKey = (d) => {
   const dt = new Date(d);
@@ -96,7 +126,7 @@ const examSessionCutoffMonth = (examSession) => {
   return `${yearMatch[0]}-${String(monthNum).padStart(2, "0")}`;
 };
 const fmtPeriod = (start, end) => {
-  if (!start || !end) return "—";
+  if (!start || !end) return "-";
   const fmt = (d) => new Date(d + "T12:00:00").toLocaleDateString("en-GB", { day: "2-digit", month: "short" });
   const endYear = new Date(end + "T12:00:00").getFullYear();
   return `${fmt(start)} – ${fmt(end)} ${endYear}`;
@@ -106,11 +136,11 @@ const fmtPeriod = (start, end) => {
 // date rather than covering one, so it is described by its place alone.
 const chargeText = (x) => {
   if (x.periodStart && x.periodEnd) return fmtPeriod(x.periodStart, x.periodEnd) + (x.label ? ` (${x.label})` : "");
-  return x.label || "—";
+  return x.label || "-";
 };
 // The same, for table cells: the span on top and the plan position underneath.
 function ChargePeriod({ charge }) {
-  if (!charge.periodEnd) return <>{charge.label || "—"}</>;
+  if (!charge.periodEnd) return <>{charge.label || "-"}</>;
   return (
     <>
       {fmtPeriod(charge.periodStart, charge.periodEnd)}
@@ -242,7 +272,7 @@ const FEE_STATUS_STYLE = {
 
 function FeeMonthChip({ period }) {
   const st = FEE_STATUS_STYLE[period.status];
-  const tooltip = `${chargeText(period)}${period.amount != null ? ` · ${fmtMMK(period.amount)}` : ""} — ${st.label}${period.paidDate ? ` on ${fmtDate(period.paidDate)}` : ""}`;
+  const tooltip = `${chargeText(period)}${period.amount != null ? ` · ${fmtMMK(period.amount)}` : ""} · ${st.label}${period.paidDate ? ` on ${fmtDate(period.paidDate)}` : ""}`;
   return (
     <span
       title={tooltip}
@@ -283,18 +313,19 @@ const D = {
   notice: (bg, color) => ({ padding: "10px 14px", background: bg, color, borderRadius: 8, marginBottom: 10, fontSize: 13 }),
 };
 
-function Dashboard({ data }) {
-  const { students, teachers = [], dues = [], paymentHistory = [], leads, batches } = data;
-  const activeStudents = students.filter((s) => s.status === "Active").length;
+// The month's money, in MMK, shared by the Dashboard and Finance pages so they always agree.
+// MRR: every active student's class fee for each batch they attend (installment plans have no
+// monthly fee and are left out, see monthlyFeeOf). Costs: active staff salaries plus teacher
+// commission (a % of a batch's revenue after its teacher's salary).
+function financials({ students, teachers = [], batches }) {
   const activeTeachers = teachers.filter((t) => t.status === "Active");
-  // Each batch a student attends is its own fee.
   const billed = billedEnrollments(students);
   const mrr = billed.reduce((sum, { enrollment: e }) => {
     const batch = batches.find((b) => b.id === e.batchId);
     return sum + monthlyFeeOf(e, batch);
   }, 0);
-  const teacherSalaryCost = activeTeachers.reduce((sum, t) => sum + (t.monthlySalary || 0), 0);
-  const commissionCost = Math.round(
+  const salaries = activeTeachers.reduce((sum, t) => sum + (t.monthlySalary || 0), 0);
+  const commission = Math.round(
     batches.reduce((sum, b) => {
       if (!b.commissionPercent) return sum;
       const batchRevenue = billed
@@ -305,7 +336,14 @@ function Dashboard({ data }) {
       return sum + Math.max(0, profitAfterSalary) * (b.commissionPercent / 100);
     }, 0)
   );
-  const netProfit = mrr - teacherSalaryCost - commissionCost;
+  return { billed, activeTeachers, mrr, salaries, commission, costs: salaries + commission, profit: mrr - salaries - commission };
+}
+
+function Dashboard({ data }) {
+  const { students, dues = [], paymentHistory = [], leads, batches } = data;
+  const activeStudents = students.filter((s) => s.status === "Active").length;
+  // Each batch a student attends is its own fee.
+  const { billed, activeTeachers, mrr, salaries: teacherSalaryCost, commission: commissionCost, profit: netProfit } = financials(data);
   // Collected money comes from payment history; what is still owed comes from this month's
   // dues, which are worked out from the students rather than read off stored documents.
   const totalRevenue = paymentHistory.reduce((sum, ph) => sum + ph.amount, 0);
@@ -327,7 +365,6 @@ function Dashboard({ data }) {
   return (
     <div>
       <div style={S.pageTitle}>Dashboard</div>
-      <div style={S.pageDesc}>Titan Learning Center — Overview</div>
 
       <div style={D.finCard}>
         <div style={D.finGrid}>
@@ -337,9 +374,9 @@ function Dashboard({ data }) {
             <div style={D.finSub}>Collected this month: {fmtMMK(monthRevenue)}</div>
           </div>
           <div>
-            <div style={D.finLabel}>Teacher Salaries</div>
+            <div style={D.finLabel}>Staff Salaries</div>
             <div style={{ ...D.finNum, color: BRAND.charcoal }}>{fmtMMK(teacherSalaryCost)}</div>
-            <div style={D.finSub}>{activeTeachers.length} active teacher{activeTeachers.length !== 1 ? "s" : ""}</div>
+            <div style={D.finSub}>{activeTeachers.length} active staff</div>
           </div>
           <div>
             <div style={D.finLabel}>Teacher Commission</div>
@@ -361,7 +398,7 @@ function Dashboard({ data }) {
         </div>
         <div style={D.tile}>
           <div style={D.tileNum}>{activeTeachers.length}</div>
-          <div style={D.tileLabel}>Active Teachers</div>
+          <div style={D.tileLabel}>Active Staff</div>
         </div>
         <div style={D.tile}>
           <div style={D.tileNum}>{unpaidInvoices}</div>
@@ -408,7 +445,7 @@ function Dashboard({ data }) {
           <div style={D.panelTitle}>Attention Needed</div>
           {callInvoices.length > 0 && (
             <div style={D.notice(BRAND.redLight, BRAND.red)}>
-              <strong>{callInvoices.length}</strong> fee{callInvoices.length > 1 ? "s" : ""} 7+ days late — call the guardian
+              <strong>{callInvoices.length}</strong> fee{callInvoices.length > 1 ? "s" : ""} 7+ days late. Call the guardian.
             </div>
           )}
           {overdueInvoices.length > 0 && (
@@ -427,14 +464,14 @@ function Dashboard({ data }) {
             </div>
           )}
           {overdueInvoices.length === 0 && callInvoices.length === 0 && dueInvoices.length === 0 && strikStudents.length === 0 && (
-            <div style={{ color: BRAND.grey, fontSize: 13 }}>All clear — nothing needs urgent attention.</div>
+            <div style={{ color: BRAND.grey, fontSize: 13 }}>All clear.</div>
           )}
           {recentLeads.length > 0 && (
             <>
               <div style={{ fontSize: 12, fontWeight: 600, color: BRAND.grey, marginTop: 14, marginBottom: 8, textTransform: "uppercase" }}>Recent Leads</div>
               {recentLeads.map((l) => (
                 <div key={l.id} style={{ fontSize: 13, padding: "6px 0", borderBottom: `1px solid ${BRAND.border}` }}>
-                  {l.name} — <span style={{ color: BRAND.grey }}>{l.source}</span>
+                  {l.name} · <span style={{ color: BRAND.grey }}>{l.source}</span>
                 </div>
               ))}
             </>
@@ -446,14 +483,108 @@ function Dashboard({ data }) {
 }
 
 
-// ─── TEACHERS ────────────────────────────────────────────────────
-function TeachersPage({ teachers, onSaveTeacher, onDeleteTeacher }) {
+// ─── FINANCE (USD) ───────────────────────────────────────────────
+// The same month as the Dashboard (see financials), in US dollars at the rate in Settings.
+const DEFAULT_USD_RATE = 5424;
+const fmtUSD = (n) => new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 }).format(n);
+
+// "$1 = 5,424 MMK" in small grey; click it to change the rate.
+function RateControl({ rate, onSave }) {
+  const [editing, setEditing] = useState(false);
+  const [value, setValue] = useState(String(rate));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+
+  async function save() {
+    const next = Number(String(value).replace(/,/g, ""));
+    if (!Number.isFinite(next) || next <= 0) return setError("Enter a number above 0");
+    setBusy(true);
+    setError(null);
+    try {
+      await onSave(next);
+      setEditing(false);
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!editing) {
+    return (
+      <button type="button" onClick={() => { setValue(String(rate)); setEditing(true); }} title="Change the exchange rate"
+        style={{ background: "none", border: "none", padding: 0, cursor: "pointer", fontFamily: "inherit", fontSize: 12, color: BRAND.grey }}>
+        $1 = {new Intl.NumberFormat("en-US").format(rate)} MMK ✎
+      </button>
+    );
+  }
+  return (
+    <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12, color: BRAND.grey }}>
+      $1 =
+      <input autoFocus value={value} onChange={(e) => setValue(e.target.value)} disabled={busy}
+        onKeyDown={(e) => { if (e.key === "Enter") save(); if (e.key === "Escape") setEditing(false); }}
+        style={{ width: 70, padding: "2px 6px", fontSize: 12, border: `1px solid ${BRAND.border}`, borderRadius: 4, fontFamily: "inherit" }} />
+      MMK
+      <button type="button" onClick={save} disabled={busy} style={{ background: "none", border: "none", cursor: "pointer", color: BRAND.green, fontSize: 13, padding: 0 }} aria-label="Save">✓</button>
+      <button type="button" onClick={() => setEditing(false)} disabled={busy} style={{ background: "none", border: "none", cursor: "pointer", color: BRAND.grey, fontSize: 13, padding: 0 }} aria-label="Cancel">✕</button>
+      {error && <span style={{ color: BRAND.red }}>{error}</span>}
+    </span>
+  );
+}
+
+function FinancePage({ data, onSaveSettings }) {
+  const rate = (data.settings && data.settings.usdRate) || DEFAULT_USD_RATE;
+  const { billed, activeTeachers, mrr, salaries, commission, costs, profit } = financials(data);
+  const usd = (mmk) => mmk / rate;
+  const margin = mrr > 0 ? Math.round((profit / mrr) * 100) : null;
+  const installmentCount = billed.filter(({ enrollment: e }) => monthlyFeeOf(e, null) === 0 && e.paymentPlan && e.paymentPlan.kind === "installments").length;
+
+  const cards = [
+    { label: "Monthly Recurring Revenue", value: usd(mrr), mmk: mrr, sub: `${billed.length - installmentCount} monthly fees`, color: BRAND.charcoal },
+    { label: "Annual Recurring Revenue", value: usd(mrr * 12), mmk: mrr * 12, sub: "Monthly × 12", color: BRAND.charcoal },
+    { label: "Monthly costs", value: usd(costs), mmk: costs, sub: `Salaries ${fmtUSD(usd(salaries))}${commission ? ` · Commission ${fmtUSD(usd(commission))}` : ""}`, color: BRAND.charcoal },
+    { label: "Monthly gross profit", value: usd(profit), mmk: profit, sub: margin != null ? `${margin}% margin` : "No revenue yet", color: profit >= 0 ? BRAND.green : BRAND.red },
+  ];
+
+  return (
+    <div>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 12, flexWrap: "wrap" }}>
+        <div style={S.pageTitle}>Finance</div>
+        <RateControl rate={rate} onSave={(usdRate) => onSaveSettings({ ...data.settings, usdRate })} />
+      </div>
+
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 16, marginTop: 8 }}>
+        {cards.map((c) => (
+          <div key={c.label} style={{ ...D.finCard, marginBottom: 0 }}>
+            <div style={D.finLabel}>{c.label}</div>
+            <div style={{ fontSize: 32, fontWeight: 700, color: c.color, lineHeight: 1.15 }}>{fmtUSD(c.value)}</div>
+            <div style={D.finSub}>{c.sub}</div>
+            <div style={{ fontSize: 11, color: BRAND.grey, marginTop: 8, opacity: 0.8 }}>{fmtMMK(Math.round(c.mmk))}</div>
+          </div>
+        ))}
+      </div>
+
+      <div style={{ fontSize: 12, color: BRAND.grey, marginTop: 16 }}>
+        This month, from {billed.length} active enrollment{billed.length === 1 ? "" : "s"} and {activeTeachers.length} active staff.
+        {installmentCount > 0 ? ` ${installmentCount} on installment plans not in Monthly Recurring Revenue.` : ""}
+      </div>
+    </div>
+  );
+}
+
+// ─── STAFF ───────────────────────────────────────────────────────
+// Everyone on the payroll. Stored as "teachers" (model, API, data prop) for history's sake.
+function TeachersPage({ teachers, batches = [], onSaveTeacher, onDeleteTeacher }) {
+  const batchName = Object.fromEntries(batches.map((b) => [b.id, b.name]));
   const [search, setSearch] = useState("");
+  const [filterRole, setFilterRole] = useState("All");
   const [showAdd, setShowAdd] = useState(false);
   const [editing, setEditing] = useState(null);
 
   const filtered = teachers.filter((t) => {
-    if (search && !t.name.toLowerCase().includes(search.toLowerCase()) && !t.subject.toLowerCase().includes(search.toLowerCase())) return false;
+    if (filterRole !== "All" && (t.role || "") !== (filterRole === "No role" ? "" : filterRole)) return false;
+    const q = search.toLowerCase();
+    if (q && ![t.name, t.role, ...(isTeachingStaff(t) ? subjectsOf(t) : [])].some((f) => (f || "").toLowerCase().includes(q))) return false;
     return true;
   });
 
@@ -470,7 +601,7 @@ function TeachersPage({ teachers, onSaveTeacher, onDeleteTeacher }) {
   }
 
   async function deleteTeacher(id) {
-    if (!confirm("Remove this teacher?")) return;
+    if (!confirm("Remove this staff member?")) return;
     try {
       await onDeleteTeacher(id);
     } catch (err) {
@@ -480,13 +611,12 @@ function TeachersPage({ teachers, onSaveTeacher, onDeleteTeacher }) {
 
   return (
     <div>
-      <div style={S.pageTitle}>Teachers</div>
-      <div style={S.pageDesc}>Manage teaching staff and monthly salaries</div>
+      <div style={S.pageTitle}>Staff</div>
 
       <div style={S.statsRow}>
         <div style={S.statCard(BRAND.crimson)}>
           <div style={S.statNum}>{teachers.filter((t) => t.status === "Active").length}</div>
-          <div style={S.statLabel}>Active Teachers</div>
+          <div style={S.statLabel}>Active Staff</div>
         </div>
         <div style={S.statCard(BRAND.gold)}>
           <div style={S.statNum}>{fmtMMK(activeSalaryCost)}</div>
@@ -497,22 +627,28 @@ function TeachersPage({ teachers, onSaveTeacher, onDeleteTeacher }) {
       <div style={S.toolbar}>
         <div style={S.searchBox}>
           <span style={S.searchIcon}>{ICONS.search}</span>
-          <input style={S.searchInput} placeholder="Search teachers..." value={search} onChange={(e) => setSearch(e.target.value)} />
+          <input style={S.searchInput} placeholder="Search staff..." value={search} onChange={(e) => setSearch(e.target.value)} />
         </div>
-        <button style={S.btn("primary")} onClick={() => setShowAdd(true)}>{ICONS.add} Add Teacher</button>
+        <select style={{ ...S.select, width: "auto", minWidth: 180 }} value={filterRole} onChange={(e) => setFilterRole(e.target.value)}>
+          <option value="All">All roles</option>
+          {STAFF_ROLES.map((r) => <option key={r} value={r}>{r}</option>)}
+          {teachers.some((t) => !t.role) && <option value="No role">No role set</option>}
+        </select>
+        <button style={S.btn("primary")} onClick={() => setShowAdd(true)}>{ICONS.add} Add Staff</button>
       </div>
 
       <div style={S.card}>
         {filtered.length === 0 ? (
-          <EmptyState icon="👩‍🏫" message="No teachers found" action={<button style={S.btn("primary")} onClick={() => setShowAdd(true)}>Add First Teacher</button>} />
+          <EmptyState icon="👥" message="No staff found" action={<button style={S.btn("primary")} onClick={() => setShowAdd(true)}>Add Staff Member</button>} />
         ) : (
           <div style={{ overflowX: "auto" }}>
             <table style={S.table}>
               <thead>
                 <tr>
                   <th style={S.th}>Name</th>
-                  <th style={S.th}>Subject</th>
+                  <th style={S.th}>Role</th>
                   <th style={S.th}>Contact</th>
+                  <th style={S.th}>Teaching Load</th>
                   <th style={S.th}>Monthly Salary</th>
                   <th style={S.th}>Status</th>
                   <th style={S.th}>Joined</th>
@@ -523,12 +659,27 @@ function TeachersPage({ teachers, onSaveTeacher, onDeleteTeacher }) {
                 {filtered.map((t) => (
                   <tr key={t.id} onMouseEnter={(e) => e.currentTarget.style.background = BRAND.cream} onMouseLeave={(e) => e.currentTarget.style.background = "transparent"}>
                     <td style={S.td}><div style={{ fontWeight: 600 }}>{t.name}</div></td>
-                    <td style={S.td}>{t.subject}</td>
+                    <td style={S.td}>
+                      <div>{t.role || <span style={{ color: BRAND.grey }}>No role set</span>}</div>
+                      {isTeachingStaff(t) && subjectsOf(t).length > 0 && <div style={{ fontSize: 11, color: BRAND.grey }}>{subjectsOf(t).join(", ")}</div>}
+                    </td>
                     <td style={S.td}>
                       <div style={{ fontSize: 12 }}>{t.phone}</div>
                       <div style={{ fontSize: 11, color: BRAND.grey }}>{t.email}</div>
                     </td>
-                    <td style={S.td}><strong>{fmtMMK(t.monthlySalary || 0)}</strong></td>
+                    <td style={S.td}>
+                      {isTeachingStaff(t) && (batchesOf(t, batchName).length || t.sessionsPerWeek) ? (
+                        <>
+                          <div style={{ fontSize: 12 }}>{batchesOf(t, batchName).length} batch{batchesOf(t, batchName).length === 1 ? "" : "es"} · {t.sessionsPerWeek || 0} sessions/wk</div>
+                          {batchesOf(t, batchName).length > 0 && <div style={{ fontSize: 11, color: BRAND.grey }}>{batchesOf(t, batchName).map((b) => `${batchName[b.batchId]} (${b.sessionsPerWeek})`).join(", ")}</div>}
+                          <div style={{ fontSize: 11, color: BRAND.grey }}>{hoursPerMonth(t)} h/month</div>
+                        </>
+                      ) : <span style={{ color: BRAND.grey }}>-</span>}
+                    </td>
+                    <td style={S.td}>
+                      <strong>{fmtMMK(t.monthlySalary || 0)}</strong>
+                      {isTeachingStaff(t) && hourlyRateOf(t) > 0 && <div style={{ fontSize: 11, color: BRAND.grey }}>{fmtMMK(hourlyRateOf(t))} / hour</div>}
+                    </td>
                     <td style={S.td}><Badge stage={t.status} /></td>
                     <td style={S.td}>{fmtDate(t.joinDate)}</td>
                     <td style={S.td}>
@@ -546,31 +697,144 @@ function TeachersPage({ teachers, onSaveTeacher, onDeleteTeacher }) {
       </div>
 
       {(showAdd || editing) && (
-        <TeacherForm teacher={editing} onSave={saveTeacher} onClose={() => { setShowAdd(false); setEditing(null); }} />
+        <TeacherForm teacher={editing} batches={batches} onSave={saveTeacher} onClose={() => { setShowAdd(false); setEditing(null); }} />
       )}
     </div>
   );
 }
 
-function TeacherForm({ teacher, onSave, onClose }) {
-  const [form, setForm] = useState(
-    teacher || {
-      name: "", email: "", phone: "", subject: "Computer Science",
-      monthlySalary: 0, status: "Active", joinDate: today(), notes: "",
-    }
+function TeacherForm({ teacher, batches = [], onSave, onClose }) {
+  const [form, setForm] = useState(() =>
+    teacher
+      ? {
+          sessionsPerWeek: 0, ...teacher, subjects: subjectsOf(teacher),
+          batchSessions: (teacher.batchSessions || []).filter((s) => batches.some((b) => b.id === s.batchId)),
+        }
+      : {
+          name: "", email: "", phone: "", role: "", subjects: ["Computer Science"],
+          batchSessions: [], sessionsPerWeek: 0,
+          monthlySalary: 0, status: "Active", joinDate: today(), notes: "",
+        }
   );
   const set = (k, v) => setForm((p) => ({ ...p, [k]: v }));
+  const toggleSubject = (s) =>
+    set("subjects", form.subjects.includes(s) ? form.subjects.filter((x) => x !== s) : [...form.subjects, s]);
+  const teaching = TEACHING_ROLES.includes(form.role);
+  const batchById = Object.fromEntries(batches.map((b) => [b.id, b]));
+  const batchWeekly = (b) => Math.round(((b?.sessionsPerMonth || 8) / WEEKS_PER_MONTH) * 10) / 10;
+  // Total sessions/week follows the per-batch numbers whenever batches are picked.
+  const setBatchSessions = (batchSessions) =>
+    setForm((p) => ({ ...p, batchSessions, sessionsPerWeek: batchSessions.length ? sumSessions(batchSessions) : p.sessionsPerWeek }));
+  // A newly picked batch starts with all of its weekly sessions (sessions per month ÷ 4).
+  const toggleBatch = (id) =>
+    setBatchSessions(
+      form.batchSessions.some((s) => s.batchId === id)
+        ? form.batchSessions.filter((s) => s.batchId !== id)
+        : [...form.batchSessions, { batchId: id, sessionsPerWeek: batchWeekly(batchById[id]) }]
+    );
+  const setBatchCount = (id, n) =>
+    setBatchSessions(form.batchSessions.map((s) => (s.batchId === id ? { ...s, sessionsPerWeek: n } : s)));
 
   return (
-    <Modal title={teacher ? "Edit Teacher" : "Add Teacher"} onClose={onClose}>
+    <Modal title={teacher ? "Edit Staff" : "Add Staff"} onClose={onClose}>
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
         <div style={S.formGroup}><label style={S.formLabel}>Full Name *</label><input style={S.input} value={form.name} onChange={(e) => set("name", e.target.value)} /></div>
         <div style={S.formGroup}>
-          <label style={S.formLabel}>Subject</label>
-          <select style={S.select} value={form.subject} onChange={(e) => set("subject", e.target.value)}>
-            {SUBJECTS.map((s) => <option key={s} value={s}>{s}</option>)}
+          <label style={S.formLabel}>Role *</label>
+          <select style={S.select} value={form.role || ""} onChange={(e) => set("role", e.target.value)}>
+            <option value="" disabled>Select a role…</option>
+            {STAFF_ROLES.map((r) => <option key={r} value={r}>{r}</option>)}
           </select>
         </div>
+        {teaching && (
+          <div style={{ ...S.formGroup, gridColumn: "1 / -1" }}>
+            <label style={S.formLabel}>Subjects</label>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+              {SUBJECTS.map((s) => {
+                const on = form.subjects.includes(s);
+                return (
+                  <button
+                    key={s}
+                    type="button"
+                    onClick={() => toggleSubject(s)}
+                    style={{
+                      padding: "6px 12px", borderRadius: 16, fontSize: 12, cursor: "pointer",
+                      border: `1px solid ${on ? BRAND.crimson : BRAND.border}`,
+                      background: on ? BRAND.crimson : "#fff", color: on ? "#fff" : "inherit",
+                    }}
+                  >{on ? "✓ " : ""}{s}</button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+        {teaching && (
+          <div style={{ ...S.formGroup, gridColumn: "1 / -1" }}>
+            <label style={S.formLabel}>Batches Taught ({form.batchSessions.length})</label>
+            {batches.length === 0 ? (
+              <div style={{ fontSize: 12, color: BRAND.grey }}>No batches yet. Add them in the Students tab.</div>
+            ) : (
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+                {batches.map((b) => {
+                  const on = form.batchSessions.some((s) => s.batchId === b.id);
+                  return (
+                    <button
+                      key={b.id}
+                      type="button"
+                      onClick={() => toggleBatch(b.id)}
+                      title={[b.days, `${b.sessionsPerMonth || 8} sessions/month`].filter(Boolean).join(" · ")}
+                      style={{
+                        padding: "6px 12px", borderRadius: 16, fontSize: 12, cursor: "pointer",
+                        border: `1px solid ${on ? BRAND.crimson : BRAND.border}`,
+                        background: on ? BRAND.crimson : "#fff", color: on ? "#fff" : "inherit",
+                      }}
+                    >{on ? "✓ " : ""}{b.name}</button>
+                  );
+                })}
+              </div>
+            )}
+            {form.batchSessions.length > 0 && (
+              <table style={{ ...S.table, marginTop: 12 }}>
+                <thead>
+                  <tr>
+                    <th style={S.th}>Batch</th>
+                    <th style={S.th}>Teacher's sessions / week</th>
+                    <th style={S.th}>Batch total / week</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {form.batchSessions.map((s) => (
+                    <tr key={s.batchId}>
+                      <td style={S.td}>{batchById[s.batchId]?.name}</td>
+                      <td style={S.td}>
+                        <input
+                          style={{ ...S.input, width: 90 }}
+                          type="number" min="0" step="0.5"
+                          value={s.sessionsPerWeek}
+                          onChange={(e) => setBatchCount(s.batchId, Math.max(0, parseFloat(e.target.value) || 0))}
+                        />
+                      </td>
+                      <td style={{ ...S.td, color: BRAND.grey }}>
+                        {batchWeekly(batchById[s.batchId])}
+                        {s.sessionsPerWeek > batchWeekly(batchById[s.batchId]) && <span style={{ color: BRAND.red }}> {ICONS.warning} more than the batch has</span>}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        )}
+        {teaching && (
+          <div style={S.formGroup}>
+            <label style={S.formLabel}>Sessions / Week (1.5 h each)</label>
+            {form.batchSessions.length > 0 ? (
+              <div style={{ ...S.input, background: BRAND.greyLight }}>{form.sessionsPerWeek} <span style={{ color: BRAND.grey, fontSize: 12 }}>(sum of batches)</span></div>
+            ) : (
+              <input style={S.input} type="number" min="0" value={form.sessionsPerWeek} step="0.5" onChange={(e) => set("sessionsPerWeek", Math.max(0, parseFloat(e.target.value) || 0))} />
+            )}
+          </div>
+        )}
         <div style={S.formGroup}><label style={S.formLabel}>Email</label><input style={S.input} value={form.email} onChange={(e) => set("email", e.target.value)} /></div>
         <div style={S.formGroup}><label style={S.formLabel}>Phone</label><input style={S.input} value={form.phone} onChange={(e) => set("phone", e.target.value)} /></div>
         <div style={S.formGroup}><label style={S.formLabel}>Monthly Salary (MMK)</label><input style={S.input} type="number" value={form.monthlySalary} onChange={(e) => set("monthlySalary", parseInt(e.target.value) || 0)} /></div>
@@ -582,10 +846,30 @@ function TeacherForm({ teacher, onSave, onClose }) {
         </div>
         <div style={S.formGroup}><label style={S.formLabel}>Join Date</label><input style={S.input} type="date" value={fmtDateInput(form.joinDate)} onChange={(e) => set("joinDate", e.target.value)} /></div>
       </div>
+      {teaching && (
+        <div style={{ background: BRAND.cream, borderRadius: 8, padding: "10px 14px", marginBottom: 16, fontSize: 13 }}>
+          {hoursPerMonth(form) > 0 ? (
+            <>
+              <strong>Hourly rate: {fmtMMK(hourlyRateOf(form))}</strong>
+              <span style={{ color: BRAND.grey }}> ({fmtMMK(form.monthlySalary || 0)} ÷ {hoursPerMonth(form)} h/month)</span>
+            </>
+          ) : (
+            <span style={{ color: BRAND.grey }}>Add sessions per week to see the hourly rate.</span>
+          )}
+        </div>
+      )}
       <div style={S.formGroup}><label style={S.formLabel}>Notes</label><textarea style={{ ...S.input, minHeight: 60 }} value={form.notes || ""} onChange={(e) => set("notes", e.target.value)} /></div>
       <div style={{ display: "flex", gap: 12, justifyContent: "flex-end", marginTop: 12 }}>
         <button style={S.btn("secondary")} onClick={onClose}>Cancel</button>
-        <button style={S.btn("primary")} onClick={() => form.name ? onSave(form) : alert("Name is required")}>Save Teacher</button>
+        <button
+          style={S.btn("primary")}
+          onClick={() => {
+            if (!form.name) return alert("Name is required");
+            if (!form.role) return alert("Role is required");
+            if (teaching && form.subjects.length === 0) return alert("Pick at least one subject");
+            onSave(form);
+          }}
+        >Save Staff</button>
       </div>
     </Modal>
   );
@@ -627,6 +911,8 @@ function InvoicesPage({ students, batches, settings, initialDues, initialTotals,
   const [receipts, setReceipts] = useState(null);
   const [selected, setSelected] = useState(new Set());
   const [statusSort, setStatusSort] = useState(null); // null | "outstanding" | "paid"
+  // Invoices whose "sent" tick is being saved, so the box can't be clicked twice meanwhile.
+  const [savingSent, setSavingSent] = useState(new Set());
   // The invoices just deleted, kept so the deletion can be undone until the next one.
   const [lastDeleted, setLastDeleted] = useState(null);
   const [deleting, setDeleting] = useState(false);
@@ -694,7 +980,8 @@ function InvoicesPage({ students, batches, settings, initialDues, initialTotals,
       if (dueFrom && due.dueDate < dueFrom) return false;
       if (dueTo && due.dueDate > dueTo) return false;
       if (filterStatus === "outstanding" && due.status === "Paid") return false;
-      if (filterStatus !== "all" && filterStatus !== "outstanding" && due.status !== filterStatus) return false;
+      if (filterStatus === "notSent" && (due.sent || due.status === "Paid")) return false;
+      if (!["all", "outstanding", "notSent"].includes(filterStatus) && due.status !== filterStatus) return false;
       if (search) {
         const q = search.toLowerCase();
         const student = studentsById[due.studentId];
@@ -751,6 +1038,30 @@ function InvoicesPage({ students, batches, settings, initialDues, initialTotals,
 
   // Settling runs through the slip modal — the KBZPay screenshot and the paid date from it
   // are both required before anything is recorded.
+  // Ticks (or unticks) invoices as sent to the guardian. The tick shows at once and is put
+  // back if the server refuses it.
+  async function markSent(list, sent) {
+    const todo = list.filter((d) => !!d.sent !== sent && !savingSent.has(d.id));
+    if (todo.length === 0) return;
+    const ids = new Set(todo.map((d) => d.id));
+    const apply = (value, at) =>
+      setDues((prev) => prev.map((d) => (ids.has(d.id) ? { ...d, sent: value, sentAt: value ? at || d.sentAt : null } : d)));
+    apply(sent, new Date().toISOString());
+    setSavingSent((prev) => new Set([...prev, ...ids]));
+    try {
+      const res = await api.setDuesSent(
+        todo.map((d) => ({ studentId: d.studentId, enrollmentId: d.enrollmentId, periodStart: d.periodStart })),
+        sent
+      );
+      if (sent) apply(true, res.sentAt);
+    } catch (err) {
+      apply(!sent);
+      alert(err.message);
+    } finally {
+      setSavingSent((prev) => new Set([...prev].filter((id) => !ids.has(id))));
+    }
+  }
+
   function markPaid(due) {
     setPayTarget([due]);
   }
@@ -849,7 +1160,6 @@ function InvoicesPage({ students, batches, settings, initialDues, initialTotals,
       <div style={S.pageDesc}>
         Who still owes for {rangeLabel}
         {filterBatch !== "all" && ` · ${(batches || []).find((b) => b.id === filterBatch)?.name || ""}`}
-        {" — the schedule follows each student's billing date, so nothing needs generating and any month can be looked at"}
       </div>
 
       <div style={S.statsRow}>
@@ -879,6 +1189,7 @@ function InvoicesPage({ students, batches, settings, initialDues, initialTotals,
         <select style={{ ...S.select, width: "auto", minWidth: 140 }} value={filterStatus} onChange={(e) => setFilterStatus(e.target.value)}>
           <option value="all">All Status</option>
           <option value="outstanding">Left to pay</option>
+          <option value="notSent">Invoice not sent yet</option>
           <option value="Due">Due (today to 2 days late)</option>
           <option value="Overdue">Overdue (3–6 days late)</option>
           <option value="Call">Call (7+ days late)</option>
@@ -916,7 +1227,7 @@ function InvoicesPage({ students, batches, settings, initialDues, initialTotals,
               setToMonth(v);
               if (v < fromMonth) setFromMonth(v);
             }}
-            title="To month — set it ahead to forecast"
+            title="To month"
           />
           <button
             style={{ ...S.btn("small"), padding: "6px 10px" }}
@@ -962,7 +1273,7 @@ function InvoicesPage({ students, batches, settings, initialDues, initialTotals,
       {hasDueWindow && (
         <div style={{ padding: "12px 16px", background: BRAND.orangeLight, border: `1px solid ${BRAND.orange}33`, borderRadius: 8, marginBottom: 16, fontSize: 14 }}>
           <strong>{fmtMMK(view.outstanding)}</strong> still to collect for fees due {dueWindowLabel}
-          {" "}— {owingInWindow.length} fee{owingInWindow.length === 1 ? "" : "s"} from {view.studentsLeft} student{view.studentsLeft === 1 ? "" : "s"}.
+          {" "}· {owingInWindow.length} fee{owingInWindow.length === 1 ? "" : "s"} from {view.studentsLeft} student{view.studentsLeft === 1 ? "" : "s"}.
           <span style={{ color: BRAND.grey }}> {fmtMMK(view.collected)} of {fmtMMK(view.expected)} already collected.</span>
         </div>
       )}
@@ -971,6 +1282,7 @@ function InvoicesPage({ students, batches, settings, initialDues, initialTotals,
         <div style={{ display: "flex", alignItems: "center", gap: 12, padding: "10px 16px", background: BRAND.blueLight, border: `1px solid ${BRAND.blue}22`, borderRadius: 8, marginBottom: 16, flexWrap: "wrap" }}>
           <span style={{ fontSize: 13, fontWeight: 700, color: BRAND.blue }}>{selected.size} selected</span>
           <button style={S.btn("success")} onClick={bulkMarkPaid}>✅ Mark Paid</button>
+          <button style={S.btn("secondary")} onClick={() => markSent(filtered.filter((d) => selected.has(d.id)), true)}>📨 Mark Sent</button>
           <button
             style={S.btn("danger")}
             onClick={() => deleteInvoices(filtered.filter((d) => selected.has(d.id) && d.status !== "Paid"))}
@@ -1031,6 +1343,7 @@ function InvoicesPage({ students, batches, settings, initialDues, initialTotals,
                     Status {statusSort === "outstanding" ? "▲" : statusSort === "paid" ? "▼" : ""}
                   </th>
                   <th style={S.th}>Due Date</th>
+                  <th style={{ ...S.th, textAlign: "center" }} title="Ticked once the invoice has been sent to the guardian">Sent</th>
                   <th style={S.th}>Actions</th>
                 </tr>
               </thead>
@@ -1060,10 +1373,11 @@ function InvoicesPage({ students, batches, settings, initialDues, initialTotals,
                       {(() => {
                         const student = studentsById[due.studentId];
                         const contact = student?.invoiceContact || student?.parentName;
-                        if (!contact) return <span style={{ color: BRAND.grey }}>—</span>;
+                        if (!contact && !student?.parentFacebook) return <span style={{ color: BRAND.grey }}>-</span>;
                         return (
                           <div>
-                            <div>{contact}</div>
+                            {contact && <div>{contact}</div>}
+                            <FbLink value={student.parentFacebook} />
                             {student.parentPhone && (
                               <div style={{ fontSize: 12, color: BRAND.grey }}>{student.parentPhone}</div>
                             )}
@@ -1084,6 +1398,16 @@ function InvoicesPage({ students, batches, settings, initialDues, initialTotals,
                     </td>
                     <td style={S.td} data-label="Due Date">
                       {fmtDate(due.dueDate)}
+                    </td>
+                    <td style={{ ...S.td, textAlign: "center" }} data-label="Sent">
+                      <input
+                        type="checkbox"
+                        checked={!!due.sent}
+                        disabled={savingSent.has(due.id)}
+                        onChange={(e) => markSent([due], e.target.checked)}
+                        style={{ cursor: "pointer", width: 15, height: 15, accentColor: BRAND.green }}
+                        title={due.sent && due.sentAt ? `Sent ${fmtDate(String(due.sentAt).slice(0, 10))}` : "Tick once the invoice has been sent"}
+                      />
                     </td>
                     <td style={S.td} data-label="Actions">
                       <div style={{ display: "flex", gap: 4 }}>
@@ -1113,8 +1437,8 @@ function InvoicesPage({ students, batches, settings, initialDues, initialTotals,
         <Modal
           title={
             receipts.length === 1
-              ? `Receipt — ${receipts[0].studentName}`
-              : `Receipts — ${receipts.length} payments`
+              ? `Receipt: ${receipts[0].studentName}`
+              : `${receipts.length} receipts`
           }
           onClose={() => setReceipts(null)}
         >
@@ -1246,7 +1570,7 @@ function InvoicePreview({ invoice, settings }) {
       </div>
 
       <div style={{ marginTop: 24, padding: "12px 16px", background: BRAND.cream, borderRadius: 6, fontSize: 12, color: BRAND.grey }}>
-        <strong style={{ color: BRAND.charcoal }}>Titan Learning Center</strong> — Understanding over Memorization. Be Curious.
+        <strong style={{ color: BRAND.charcoal }}>Titan Learning Center</strong> · Understanding over Memorization. Be Curious.
       </div>
     </div>
 
@@ -1356,7 +1680,7 @@ function ReceiptPreview({ payment: ph }) {
 
         {/* Footer */}
         <div style={{ marginTop: 24, padding: "12px 16px", background: BRAND.cream, borderRadius: 6, fontSize: 12, color: BRAND.grey }}>
-          <strong style={{ color: BRAND.charcoal }}>Titan Learning Center</strong> — Understanding over Memorization. Be Curious.
+          <strong style={{ color: BRAND.charcoal }}>Titan Learning Center</strong> · Understanding over Memorization. Be Curious.
         </div>
       </div>
 
@@ -1420,7 +1744,6 @@ function PaymentHistoryPage({ paymentHistory, batches, onDelete, onUpdate }) {
   return (
     <div>
       <div style={S.pageTitle}>Payment History</div>
-      <div style={S.pageDesc}>Record of every received payment — invoices removed after payment</div>
 
       <div style={S.statsRow}>
         <div style={S.statCard(BRAND.green)}>
@@ -1482,7 +1805,7 @@ function PaymentHistoryPage({ paymentHistory, batches, onDelete, onUpdate }) {
                     <td style={S.td}><span style={S.tag}>{ph.batchName}</span></td>
                     <td style={{ ...S.td, fontFamily: "monospace", fontSize: 12 }}>{ph.invoiceNumber}</td>
                     <td style={{ ...S.td, fontSize: 12, whiteSpace: "nowrap" }}>
-                      {ph.periodStart ? <ChargePeriod charge={ph} /> : "—"}
+                      {ph.periodStart ? <ChargePeriod charge={ph} /> : "-"}
                     </td>
                     <td style={{ ...S.td, fontWeight: 700, color: BRAND.green }}>{fmtMMK(ph.amount)}</td>
                     <td style={S.td}>
@@ -1710,7 +2033,7 @@ function TransactionsPage({ paymentHistory, students, batches }) {
           name: latest.studentName,
           nameBurmese: latest.nameBurmese || (student ? student.nameBurmese : "") || "",
           batchId: latest.batchId,
-          batchName: latest.batchName || "—",
+          batchName: latest.batchName || "-",
           payments: sorted,
           slipCount: sorted.filter(hasSlip).length,
           total: sorted.reduce((sum, p) => sum + p.amount, 0),
@@ -1737,7 +2060,7 @@ function TransactionsPage({ paymentHistory, students, batches }) {
   return (
     <div>
       <div style={S.pageTitle}>Transactions</div>
-      <div style={S.pageDesc}>KBZPay slips filed against payments — pick a student to see theirs</div>
+      <div style={S.pageDesc}>KBZPay slips by student</div>
 
       <div style={S.statsRow}>
         <div style={S.statCard(BRAND.crimson)}>
@@ -1922,7 +2245,7 @@ function FeeTrackerPage({ students, batches, paymentHistory }) {
   return (
     <div>
       <div style={S.pageTitle}>Fee Tracker</div>
-      <div style={S.pageDesc}>Billing calendar per student — green payments are paid, following each student's payment plan</div>
+      <div style={S.pageDesc}>Green = paid</div>
 
       <div style={S.statsRow}>
         <div style={S.statCard(BRAND.crimson)}>
@@ -1982,7 +2305,7 @@ function FeeTrackerPage({ students, batches, paymentHistory }) {
                 </div>
                 <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
                   {periods.length === 0 ? (
-                    <span style={{ fontSize: 12, color: BRAND.grey }}>No billing periods — set a billing start date and batch exam date</span>
+                    <span style={{ fontSize: 12, color: BRAND.grey }}>No billing periods. Set a billing start date and batch exam date.</span>
                   ) : (
                     periods.map((p) => <FeeMonthChip key={p.periodStart} period={p} />)
                   )}
@@ -2044,7 +2367,6 @@ function CRMPage({ leads, batches, onSaveLead, onDeleteLead, onMoveStage, onConv
   return (
     <div>
       <div style={S.pageTitle}>CRM</div>
-      <div style={S.pageDesc}>Track leads from Prospect → Lead → Customer → Raving Fan</div>
 
       <div style={S.toolbar}>
         <button style={S.btn("primary")} onClick={() => setShowAdd(true)}>{ICONS.add} Add Lead</button>
@@ -2124,7 +2446,7 @@ function CRMPage({ leads, batches, onSaveLead, onDeleteLead, onMoveStage, onConv
                         <span style={{ color: l.followUpDate <= today() ? BRAND.red : BRAND.grey, fontSize: 12 }}>
                           {l.followUpDate <= today() ? "⚠️ " : ""}{fmtDate(l.followUpDate)}
                         </span>
-                      ) : "—"}
+                      ) : "-"}
                     </td>
                     <td style={S.td}>
                       <div style={{ display: "flex", gap: 4 }}>
@@ -2274,7 +2596,6 @@ function SettingsPage({ data, onSaveSettings, onImportData, onResetData }) {
   return (
     <div>
       <div style={S.pageTitle}>Settings</div>
-      <div style={S.pageDesc}>Configure invoicing, data management, and preferences</div>
 
       <div style={S.card}>
         <div style={S.cardTitle}>{ICONS.money} Invoice Settings</div>
@@ -2289,7 +2610,6 @@ function SettingsPage({ data, onSaveSettings, onImportData, onResetData }) {
 
       <div style={S.card}>
         <div style={S.cardTitle}>💾 Data Management</div>
-        <p style={{ fontSize: 13, color: BRAND.grey, marginBottom: 16 }}>Export your data for backup or import from a previous backup.</p>
         <div style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
           <button style={S.btn("secondary")} onClick={exportData}>{ICONS.download} Export Backup (JSON)</button>
           <label style={S.btn("secondary")}>
@@ -2305,8 +2625,8 @@ function SettingsPage({ data, onSaveSettings, onImportData, onResetData }) {
         <div style={{ fontSize: 13, display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
           <div>Total Students: <strong>{data.students.length}</strong></div>
           <div>Active Students: <strong>{data.students.filter((s) => s.status === "Active").length}</strong></div>
-          <div>Total Teachers: <strong>{data.teachers.length}</strong></div>
-          <div>Active Teachers: <strong>{data.teachers.filter((t) => t.status === "Active").length}</strong></div>
+          <div>Total Staff: <strong>{data.teachers.length}</strong></div>
+          <div>Active Staff: <strong>{data.teachers.filter((t) => t.status === "Active").length}</strong></div>
           <div>Total Batches: <strong>{data.batches.length}</strong></div>
           <div>Owed This Month: <strong>{fmtMMK((data.duesTotals || {}).outstanding || 0)}</strong></div>
           <div>Total CRM Leads: <strong>{data.leads.length}</strong></div>
@@ -2550,6 +2870,7 @@ export default function OwnerSMS({ onLogout }) {
 
   const pages = {
     Dashboard: <Dashboard data={data} />,
+    Finance: <FinancePage data={data} onSaveSettings={handleSaveSettings} />,
     // Same Students page every role sees; teachers enable batch assignment + commission,
     // and receiptRenderer adds the first-payment receipt after creating a student.
     // revenueByBatch is owner-only, computed above.
@@ -2557,7 +2878,7 @@ export default function OwnerSMS({ onLogout }) {
       <StudentsPage
         students={data.students}
         batches={data.batches}
-        teachers={data.teachers}
+        teachers={data.teachers.filter(isTeachingStaff)}
         onSaveStudent={handleSaveStudent}
         onDeleteStudent={handleDeleteStudent}
         onAddStrike={handleAddStrike}
@@ -2569,9 +2890,11 @@ export default function OwnerSMS({ onLogout }) {
       />
     ),
     "New Students": <NewStudentsPage showMoney />,
-    Teachers: (
+    "Lesson Reports": <LessonReportsPage owner />,
+    Staff: (
       <TeachersPage
         teachers={data.teachers}
+        batches={data.batches}
         onSaveTeacher={handleSaveTeacher}
         onDeleteTeacher={handleDeleteTeacher}
       />
@@ -2718,7 +3041,7 @@ export default function OwnerSMS({ onLogout }) {
             </button>
           </div>
           <div style={{ padding: "12px 20px 16px", fontSize: 11, color: BRAND.grey }} className="sidebar-version">
-            v2.0 MERN — Understanding over Memorization
+            v2.0 · Understanding over Memorization
           </div>
         </nav>
         <main style={S.main} className="app-main">

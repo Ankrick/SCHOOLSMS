@@ -61,8 +61,8 @@ const studentSchema = new mongoose.Schema(
     // the plan, so a deleted invoice is remembered as an exception to it rather than as a
     // document removed. Changed only through /api/dues/remove and /restore.
     removedCharges: { type: [String], default: undefined },
-    // Who the finance team contacts to send an invoice. Replaces the old parentName +
-    // parentFacebook pair in the UI; both are kept below so no existing data is lost.
+    // Who the finance team contacts to send an invoice; parentFacebook below is the link to
+    // them. Replaces parentName in the UI, which is kept so no existing data is lost.
     invoiceContact: { type: String, default: "" },
     parentName: { type: String, default: "" },
     parentPhone: { type: String, default: "" },

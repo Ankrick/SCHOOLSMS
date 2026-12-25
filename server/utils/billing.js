@@ -240,7 +240,7 @@ function makeDue({ student, batch, settings, index }) {
     nameBurmese: student.nameBurmese || "",
     studentEmail: student.email || "",
     batchId: student.batchId || "",
-    batchName: batch ? batch.name : "—",
+    batchName: batch ? batch.name : "-",
     periodIndex: index,
     periodStart,
     periodEnd,

@@ -41,6 +41,9 @@ function getAccounts() {
   ];
 }
 
+// The usernames of one role's logins, e.g. the student admins a manager can be chosen from.
+exports.usernamesOf = (role) => getAccounts().filter((a) => a.role === role && a.username).map((a) => a.username);
+
 exports.login = (req, res) => {
   const { username, password } = req.body || {};
 

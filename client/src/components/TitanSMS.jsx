@@ -2,7 +2,9 @@ import { useState, useEffect, useRef, useMemo } from "react";
 import html2canvas from "html2canvas";
 import * as api from "../api";
 import { StudentsPage, NewStudentsPage } from "./StudentsBatches";
+import { LessonReportsPage } from "./LessonReports";
 import { MarkPaidModal, SlipViewer } from "./PaymentSlip";
+import { FbLink } from "./FbLink";
 import { today, thisMonth } from "../dates";
 
 // ─── CONSTANTS ───────────────────────────────────────────────────
@@ -37,7 +39,7 @@ const BRAND = {
 //   operator — the Students tab, read-only and without fees, and monthly new-student counts.
 const TABS_BY_ROLE = {
   finance: ["Students", "Invoices", "Payment History"],
-  operator: ["Students", "New Students"],
+  operator: ["Students", "New Students", "Lesson Reports"],
 };
 
 // Roles whose data load includes invoices, payments and revenue. Everyone else would get
@@ -45,7 +47,7 @@ const TABS_BY_ROLE = {
 const CAN_SEE_FINANCE = ["owner", "finance"];
 
 const ICONS = {
-  Students: "🎓", "New Students": "🌱", Invoices: "🧾", "Payment History": "💳",
+  Students: "🎓", "New Students": "🌱", "Lesson Reports": "📝", Invoices: "🧾", "Payment History": "💳",
   search: "🔍", add: "➕", edit: "✏️", trash: "🗑️", check: "✅", x: "❌",
   warning: "⚠️", clock: "🕐", money: "💰", star: "⭐", fire: "🔥",
   send: "📤", eye: "👁️", download: "⬇️", filter: "🔽",
@@ -54,7 +56,7 @@ const ICONS = {
 // ─── HELPERS ─────────────────────────────────────────────────────
 const fmtMMK = (n) => new Intl.NumberFormat("en-US").format(n) + " MMK";
 const fmtDate = (d) =>
-  d ? new Date(d).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" }) : "—";
+  d ? new Date(d).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" }) : "-";
 const fmtDateInput = (d) => (d ? new Date(d).toISOString().split("T")[0] : "");
 const addOneMonth = (dateStr) => {
   const [year, month, day] = dateStr.split("-").map(Number);
@@ -64,7 +66,7 @@ const addOneMonth = (dateStr) => {
   return `${ny}-${String(nm).padStart(2, "0")}-${String(Math.min(day, lastDay)).padStart(2, "0")}`;
 };
 const fmtPeriod = (start, end) => {
-  if (!start || !end) return "—";
+  if (!start || !end) return "-";
   const fmt = (d) => new Date(d + "T12:00:00").toLocaleDateString("en-GB", { day: "2-digit", month: "short" });
   const endYear = new Date(end + "T12:00:00").getFullYear();
   return `${fmt(start)} – ${fmt(end)} ${endYear}`;
@@ -74,11 +76,11 @@ const fmtPeriod = (start, end) => {
 // date rather than covering one, so it is described by its place alone.
 const chargeText = (x) => {
   if (x.periodStart && x.periodEnd) return fmtPeriod(x.periodStart, x.periodEnd) + (x.label ? ` (${x.label})` : "");
-  return x.label || "—";
+  return x.label || "-";
 };
 // The same, for table cells: the span on top and the plan position underneath.
 function ChargePeriod({ charge }) {
-  if (!charge.periodEnd) return <>{charge.label || "—"}</>;
+  if (!charge.periodEnd) return <>{charge.label || "-"}</>;
   return (
     <>
       {fmtPeriod(charge.periodStart, charge.periodEnd)}
@@ -228,6 +230,8 @@ function InvoicesPage({ students, batches, settings, initialDues, initialTotals,
   const [receipts, setReceipts] = useState(null);
   const [selected, setSelected] = useState(new Set());
   const [statusSort, setStatusSort] = useState(null); // null | "outstanding" | "paid"
+  // Invoices whose "sent" tick is being saved, so the box can't be clicked twice meanwhile.
+  const [savingSent, setSavingSent] = useState(new Set());
 
   // An optional due-date window inside the months on screen, e.g. "what can I collect between
   // the 10th and the 20th". Picking dates loads the months they fall in; moving to months that
@@ -292,7 +296,8 @@ function InvoicesPage({ students, batches, settings, initialDues, initialTotals,
       if (dueFrom && due.dueDate < dueFrom) return false;
       if (dueTo && due.dueDate > dueTo) return false;
       if (filterStatus === "outstanding" && due.status === "Paid") return false;
-      if (filterStatus !== "all" && filterStatus !== "outstanding" && due.status !== filterStatus) return false;
+      if (filterStatus === "notSent" && (due.sent || due.status === "Paid")) return false;
+      if (!["all", "outstanding", "notSent"].includes(filterStatus) && due.status !== filterStatus) return false;
       if (search) {
         const q = search.toLowerCase();
         const student = studentsById[due.studentId];
@@ -349,6 +354,30 @@ function InvoicesPage({ students, batches, settings, initialDues, initialTotals,
 
   // Settling runs through the slip modal — the KBZPay screenshot and the paid date from it
   // are both required before anything is recorded.
+  // Ticks (or unticks) invoices as sent to the guardian. The tick shows at once and is put
+  // back if the server refuses it.
+  async function markSent(list, sent) {
+    const todo = list.filter((d) => !!d.sent !== sent && !savingSent.has(d.id));
+    if (todo.length === 0) return;
+    const ids = new Set(todo.map((d) => d.id));
+    const apply = (value, at) =>
+      setDues((prev) => prev.map((d) => (ids.has(d.id) ? { ...d, sent: value, sentAt: value ? at || d.sentAt : null } : d)));
+    apply(sent, new Date().toISOString());
+    setSavingSent((prev) => new Set([...prev, ...ids]));
+    try {
+      const res = await api.setDuesSent(
+        todo.map((d) => ({ studentId: d.studentId, enrollmentId: d.enrollmentId, periodStart: d.periodStart })),
+        sent
+      );
+      if (sent) apply(true, res.sentAt);
+    } catch (err) {
+      apply(!sent);
+      alert(err.message);
+    } finally {
+      setSavingSent((prev) => new Set([...prev].filter((id) => !ids.has(id))));
+    }
+  }
+
   function markPaid(due) {
     setPayTarget([due]);
   }
@@ -408,7 +437,6 @@ function InvoicesPage({ students, batches, settings, initialDues, initialTotals,
       <div style={S.pageDesc}>
         Who still owes for {rangeLabel}
         {filterBatch !== "all" && ` · ${(batches || []).find((b) => b.id === filterBatch)?.name || ""}`}
-        {" — the schedule follows each student's billing date, so nothing needs generating and any month can be looked at"}
       </div>
 
       <div style={S.statsRow}>
@@ -438,6 +466,7 @@ function InvoicesPage({ students, batches, settings, initialDues, initialTotals,
         <select style={{ ...S.select, width: "auto", minWidth: 140 }} value={filterStatus} onChange={(e) => setFilterStatus(e.target.value)}>
           <option value="all">All Status</option>
           <option value="outstanding">Left to pay</option>
+          <option value="notSent">Invoice not sent yet</option>
           <option value="Due">Due (today to 2 days late)</option>
           <option value="Overdue">Overdue (3–6 days late)</option>
           <option value="Call">Call (7+ days late)</option>
@@ -475,7 +504,7 @@ function InvoicesPage({ students, batches, settings, initialDues, initialTotals,
               setToMonth(v);
               if (v < fromMonth) setFromMonth(v);
             }}
-            title="To month — set it ahead to forecast"
+            title="To month"
           />
           <button
             style={{ ...S.btn("small"), padding: "6px 10px" }}
@@ -521,7 +550,7 @@ function InvoicesPage({ students, batches, settings, initialDues, initialTotals,
       {hasDueWindow && (
         <div style={{ padding: "12px 16px", background: BRAND.orangeLight, border: `1px solid ${BRAND.orange}33`, borderRadius: 8, marginBottom: 16, fontSize: 14 }}>
           <strong>{fmtMMK(view.outstanding)}</strong> still to collect for fees due {dueWindowLabel}
-          {" "}— {owingInWindow.length} fee{owingInWindow.length === 1 ? "" : "s"} from {view.studentsLeft} student{view.studentsLeft === 1 ? "" : "s"}.
+          {" "}· {owingInWindow.length} fee{owingInWindow.length === 1 ? "" : "s"} from {view.studentsLeft} student{view.studentsLeft === 1 ? "" : "s"}.
           <span style={{ color: BRAND.grey }}> {fmtMMK(view.collected)} of {fmtMMK(view.expected)} already collected.</span>
         </div>
       )}
@@ -530,6 +559,7 @@ function InvoicesPage({ students, batches, settings, initialDues, initialTotals,
         <div style={{ display: "flex", alignItems: "center", gap: 12, padding: "10px 16px", background: BRAND.blueLight, border: `1px solid ${BRAND.blue}22`, borderRadius: 8, marginBottom: 16, flexWrap: "wrap" }}>
           <span style={{ fontSize: 13, fontWeight: 700, color: BRAND.blue }}>{selected.size} selected</span>
           <button style={S.btn("success")} onClick={bulkMarkPaid}>✅ Mark Paid</button>
+          <button style={S.btn("secondary")} onClick={() => markSent(filtered.filter((d) => selected.has(d.id)), true)}>📨 Mark Sent</button>
           <button style={{ ...S.btn("secondary"), marginLeft: "auto" }} onClick={() => setSelected(new Set())}>Clear</button>
         </div>
       )}
@@ -575,6 +605,7 @@ function InvoicesPage({ students, batches, settings, initialDues, initialTotals,
                     Status {statusSort === "outstanding" ? "▲" : statusSort === "paid" ? "▼" : ""}
                   </th>
                   <th style={S.th}>Due Date</th>
+                  <th style={{ ...S.th, textAlign: "center" }} title="Ticked once the invoice has been sent to the guardian">Sent</th>
                   <th style={S.th}>Actions</th>
                 </tr>
               </thead>
@@ -604,10 +635,11 @@ function InvoicesPage({ students, batches, settings, initialDues, initialTotals,
                       {(() => {
                         const student = studentsById[due.studentId];
                         const contact = student?.invoiceContact || student?.parentName;
-                        if (!contact) return <span style={{ color: BRAND.grey }}>—</span>;
+                        if (!contact && !student?.parentFacebook) return <span style={{ color: BRAND.grey }}>-</span>;
                         return (
                           <div>
-                            <div>{contact}</div>
+                            {contact && <div>{contact}</div>}
+                            <FbLink value={student.parentFacebook} />
                             {student.parentPhone && (
                               <div style={{ fontSize: 12, color: BRAND.grey }}>{student.parentPhone}</div>
                             )}
@@ -629,6 +661,16 @@ function InvoicesPage({ students, batches, settings, initialDues, initialTotals,
                     <td style={S.td} data-label="Due Date">
                       {fmtDate(due.dueDate)}
                     </td>
+                    <td style={{ ...S.td, textAlign: "center" }} data-label="Sent">
+                      <input
+                        type="checkbox"
+                        checked={!!due.sent}
+                        disabled={savingSent.has(due.id)}
+                        onChange={(e) => markSent([due], e.target.checked)}
+                        style={{ cursor: "pointer", width: 15, height: 15, accentColor: BRAND.green }}
+                        title={due.sent && due.sentAt ? `Sent ${fmtDate(String(due.sentAt).slice(0, 10))}` : "Tick once the invoice has been sent"}
+                      />
+                    </td>
                     <td style={S.td} data-label="Actions">
                       <div style={{ display: "flex", gap: 4 }}>
                         <button style={S.btn("small")} onClick={() => setPreview(due)} title="Preview the bill">👁️</button>
@@ -649,8 +691,8 @@ function InvoicesPage({ students, batches, settings, initialDues, initialTotals,
         <Modal
           title={
             receipts.length === 1
-              ? `Receipt — ${receipts[0].studentName}`
-              : `Receipts — ${receipts.length} payments`
+              ? `Receipt: ${receipts[0].studentName}`
+              : `${receipts.length} receipts`
           }
           onClose={() => setReceipts(null)}
         >
@@ -782,7 +824,7 @@ function InvoicePreview({ invoice, settings }) {
       </div>
 
       <div style={{ marginTop: 24, padding: "12px 16px", background: BRAND.cream, borderRadius: 6, fontSize: 12, color: BRAND.grey }}>
-        <strong style={{ color: BRAND.charcoal }}>Titan Learning Center</strong> — Understanding over Memorization. Be Curious.
+        <strong style={{ color: BRAND.charcoal }}>Titan Learning Center</strong> · Understanding over Memorization. Be Curious.
       </div>
     </div>
 
@@ -893,7 +935,7 @@ function ReceiptPreview({ payment: ph }) {
 
         {/* Footer */}
         <div style={{ marginTop: 24, padding: "12px 16px", background: BRAND.cream, borderRadius: 6, fontSize: 12, color: BRAND.grey }}>
-          <strong style={{ color: BRAND.charcoal }}>Titan Learning Center</strong> — Understanding over Memorization. Be Curious.
+          <strong style={{ color: BRAND.charcoal }}>Titan Learning Center</strong> · Understanding over Memorization. Be Curious.
         </div>
       </div>
 
@@ -957,7 +999,6 @@ function PaymentHistoryPage({ paymentHistory, batches, onDelete, onUpdate }) {
   return (
     <div>
       <div style={S.pageTitle} className="page-title">Payment History</div>
-      <div style={S.pageDesc}>Record of every received payment — invoices removed after payment</div>
 
       <div style={S.statsRow}>
         <div style={S.statCard(BRAND.green)}>
@@ -1019,7 +1060,7 @@ function PaymentHistoryPage({ paymentHistory, batches, onDelete, onUpdate }) {
                     <td style={S.td} data-label="Batch"><span style={S.tag}>{ph.batchName}</span></td>
                     <td style={{ ...S.td, fontFamily: "monospace", fontSize: 12 }} data-label="Invoice #">{ph.invoiceNumber}</td>
                     <td style={{ ...S.td, fontSize: 12, whiteSpace: "nowrap" }} data-label="Period">
-                      {ph.periodStart ? <ChargePeriod charge={ph} /> : "—"}
+                      {ph.periodStart ? <ChargePeriod charge={ph} /> : "-"}
                     </td>
                     <td style={{ ...S.td, fontWeight: 700, color: BRAND.green }} data-label="Amount">{fmtMMK(ph.amount)}</td>
                     <td style={S.td} data-label="Paid Date">
@@ -1260,6 +1301,7 @@ export default function TitanSMS({ onLogout }) {
       />
     ),
     "New Students": <NewStudentsPage />,
+    "Lesson Reports": <LessonReportsPage />,
     Invoices: (
       <InvoicesPage
         students={data.students}
@@ -1416,7 +1458,7 @@ export default function TitanSMS({ onLogout }) {
             </button>
           </div>
           <div style={{ padding: "12px 20px 16px", fontSize: 11, color: BRAND.grey }} className="sidebar-version">
-            v2.0 MERN — Understanding over Memorization
+            v2.0 · Understanding over Memorization
           </div>
         </nav>
         <main style={S.main} className="app-main">

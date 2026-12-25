@@ -7,6 +7,8 @@ const settingsSchema = new mongoose.Schema(
     autoInvoiceDay: { type: Number, default: 1 },
     invoicePrefix: { type: String, default: "TLC" },
     nextInvoiceNum: { type: Number, default: 1001 },
+    // MMK per US dollar, for the Finance dashboard's USD figures.
+    usdRate: { type: Number, default: 5424, min: 1 },
   },
   { toJSON: { virtuals: true }, toObject: { virtuals: true } }
 );

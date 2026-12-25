@@ -83,7 +83,7 @@ const S = {
 
 const fmtMMK = (n) => new Intl.NumberFormat("en-US").format(n) + " MMK";
 export const fmtSlipDate = (d) =>
-  d ? new Date(d + "T12:00:00").toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" }) : "—";
+  d ? new Date(d + "T12:00:00").toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" }) : "-";
 
 // ─── Attaching an image ──────────────────────────────────────────
 const MAX_FILE_BYTES = 12 * 1024 * 1024;
@@ -105,7 +105,7 @@ function loadImage(file) {
 // Re-encodes the screenshot as a JPEG small enough to travel in the mark-paid request body.
 async function toStoredImage(file) {
   if (!file.type.startsWith("image/")) {
-    throw new Error("Attach the KBZPay slip as an image — a screenshot or a saved receipt.");
+    throw new Error("Attach the KBZPay slip as an image.");
   }
   if (file.size > MAX_FILE_BYTES) {
     throw new Error("That image is too large. A phone screenshot of the receipt is all that is needed.");
@@ -221,9 +221,7 @@ export function SlipFields({ value, onChange, disabled, dateHint, dropHint }) {
             <>
               <div style={{ fontSize: 30, marginBottom: 6 }}>🧾</div>
               <div style={{ fontSize: 14, fontWeight: 600 }}>Drop the KBZPay screenshot here, or click to choose</div>
-              <div style={{ fontSize: 12, color: BRAND.grey, marginTop: 6 }}>
-                {dropHint || "Kept with the payment and viewable later under Transactions."}
-              </div>
+              {dropHint && <div style={{ fontSize: 12, color: BRAND.grey, marginTop: 6 }}>{dropHint}</div>}
             </>
           )}
         </div>
