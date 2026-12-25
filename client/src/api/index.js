@@ -92,6 +92,8 @@ export const removeDues = (charges) => api.post("/dues/remove", { charges }).the
 export const restoreDues = (charges) => api.post("/dues/restore", { charges }).then(handle).catch(err);
 // Ticks invoices as sent to the student's contact (sent: false unticks them).
 export const setDuesSent = (charges, sent) => api.patch("/dues/sent", { charges, sent }).then(handle).catch(err);
+// The same for their payment reminders.
+export const setDuesReminded = (charges, sent) => api.patch("/dues/reminder", { charges, sent }).then(handle).catch(err);
 
 // Leads
 export const getLeads = () => api.get("/leads").then(handle).catch(err);

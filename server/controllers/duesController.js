@@ -3,6 +3,7 @@ const Batch = require("../models/Batch");
 const Settings = require("../models/Settings");
 const PaymentHistory = require("../models/PaymentHistory");
 const InvoiceSent = require("../models/InvoiceSent");
+const ReminderSent = require("../models/ReminderSent");
 const { readSlipPayload, withoutSlipImage } = require("../utils/slip");
 const { nextReference } = require("../utils/reference");
 const { enrollmentsOf, billingSubject, enrollmentIdOfPayment, materialize, studentJSON } = require("../utils/enrollments");
@@ -36,7 +37,7 @@ exports.getDues = async (req, res, next) => {
 
     const months = monthRange(from, to);
     const range = { $gte: `${months[0]}-01`, $lte: `${months[months.length - 1]}-32` };
-    const [students, batches, settings, payments, sentRows] = await Promise.all([
+    const [students, batches, settings, payments, sentRows, reminderRows] = await Promise.all([
       Student.find(),
       Batch.find(),
       Settings.findOne(),
@@ -44,6 +45,7 @@ exports.getDues = async (req, res, next) => {
       // late still belongs to its own month.
       PaymentHistory.find({ periodStart: range }).select("-slip.image"),
       InvoiceSent.find({ periodStart: range }),
+      ReminderSent.find({ periodStart: range }),
     ]);
 
     const batchById = Object.fromEntries(batches.map((b) => [b.id, b]));
@@ -118,10 +120,19 @@ exports.getDues = async (req, res, next) => {
       });
     }
 
-    const sentByKey = new Map(sentRows.map((r) => [`${r.studentId}:${r.enrollmentId}:${r.periodStart}`, r]));
+    const byDueId = (rows) => new Map(rows.map((r) => [`${r.studentId}:${r.enrollmentId}:${r.periodStart}`, r]));
+    const sentByKey = byDueId(sentRows);
+    const reminderByKey = byDueId(reminderRows);
     const dues = [...byKey.values()].map((due) => {
       const sent = sentByKey.get(due.id);
-      const withSent = { ...due, sent: !!sent, sentAt: sent ? sent.sentAt : null };
+      const reminder = reminderByKey.get(due.id);
+      const withSent = {
+        ...due,
+        sent: !!sent,
+        sentAt: sent ? sent.sentAt : null,
+        reminded: !!reminder,
+        remindedAt: reminder ? reminder.sentAt : null,
+      };
       return due.status === "Paid" ? withSent : { ...withSent, status: unpaidStatus(due.dueDate, todayStr) };
     });
 
@@ -309,10 +320,12 @@ exports.restoreDues = async (req, res, next) => {
   }
 };
 
-// PATCH /api/dues/sent  { charges: [{ studentId, enrollmentId, periodStart }], sent: true|false }
+// PATCH /api/dues/sent      { charges: [{ studentId, enrollmentId, periodStart }], sent: true|false }
+// PATCH /api/dues/reminder  same body
 //
-// Ticks invoices as sent to the student's contact, or unticks them. Owner and finance.
-exports.setSent = async (req, res, next) => {
+// Ticks invoices (or their payment reminders) as sent to the student's contact, or unticks
+// them. Owner and finance.
+const setTick = (Model) => async (req, res, next) => {
   try {
     const { error, targets } = await readCharges(req.body);
     if (error) return res.status(400).json({ message: error });
@@ -322,14 +335,16 @@ exports.setSent = async (req, res, next) => {
 
     for (const t of targets) {
       const key = { studentId: t.student.id, enrollmentId: t.enrollment.id, periodStart: t.periodStart };
-      if (sent) await InvoiceSent.updateOne(key, { $setOnInsert: { ...key, sentAt, sentBy } }, { upsert: true });
-      else await InvoiceSent.deleteOne(key);
+      if (sent) await Model.updateOne(key, { $setOnInsert: { ...key, sentAt, sentBy } }, { upsert: true });
+      else await Model.deleteOne(key);
     }
     res.json({ updated: targets.length, sent, sentAt: sent ? sentAt : null });
   } catch (err) {
     next(err);
   }
 };
+exports.setSent = setTick(InvoiceSent);
+exports.setReminderSent = setTick(ReminderSent);
 
 // Adds or takes the period starts off each enrollment's removedCharges, one save per student,
 // and hands back the updated students so the client's copies stay current.

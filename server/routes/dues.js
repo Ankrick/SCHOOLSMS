@@ -8,6 +8,7 @@ const { requireRole } = require("../middleware/roleGuard");
 router.get("/", ctrl.getDues);
 router.patch("/pay", ctrl.payDue);
 router.patch("/sent", ctrl.setSent);
+router.patch("/reminder", ctrl.setReminderSent);
 router.post("/remove", requireRole("owner"), ctrl.removeDues);
 router.post("/restore", requireRole("owner"), ctrl.restoreDues);
 

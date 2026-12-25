@@ -911,7 +911,7 @@ function InvoicesPage({ students, batches, settings, initialDues, initialTotals,
   const [receipts, setReceipts] = useState(null);
   const [selected, setSelected] = useState(new Set());
   const [statusSort, setStatusSort] = useState(null); // null | "outstanding" | "paid"
-  // Invoices whose "sent" tick is being saved, so the box can't be clicked twice meanwhile.
+  // "Sent" and "Reminder sent" ticks being saved (`field:invoice id`), so a box can't be clicked twice meanwhile.
   const [savingSent, setSavingSent] = useState(new Set());
   // The invoices just deleted, kept so the deletion can be undone until the next one.
   const [lastDeleted, setLastDeleted] = useState(null);
@@ -981,7 +981,8 @@ function InvoicesPage({ students, batches, settings, initialDues, initialTotals,
       if (dueTo && due.dueDate > dueTo) return false;
       if (filterStatus === "outstanding" && due.status === "Paid") return false;
       if (filterStatus === "notSent" && (due.sent || due.status === "Paid")) return false;
-      if (!["all", "outstanding", "notSent"].includes(filterStatus) && due.status !== filterStatus) return false;
+      if (filterStatus === "notReminded" && (due.reminded || due.status === "Paid")) return false;
+      if (!["all", "outstanding", "notSent", "notReminded"].includes(filterStatus) && due.status !== filterStatus) return false;
       if (search) {
         const q = search.toLowerCase();
         const student = studentsById[due.studentId];
@@ -1038,18 +1039,21 @@ function InvoicesPage({ students, batches, settings, initialDues, initialTotals,
 
   // Settling runs through the slip modal — the KBZPay screenshot and the paid date from it
   // are both required before anything is recorded.
-  // Ticks (or unticks) invoices as sent to the guardian. The tick shows at once and is put
+  // Ticks (or unticks) invoices as sent to the guardian, or with field "reminded" their
+  // payment reminders. The tick shows at once and is put
   // back if the server refuses it.
-  async function markSent(list, sent) {
-    const todo = list.filter((d) => !!d.sent !== sent && !savingSent.has(d.id));
+  async function markSent(list, sent, field = "sent") {
+    const todo = list.filter((d) => !!d[field] !== sent && !savingSent.has(`${field}:${d.id}`));
     if (todo.length === 0) return;
     const ids = new Set(todo.map((d) => d.id));
+    const keys = new Set(todo.map((d) => `${field}:${d.id}`));
+    const atField = `${field}At`;
     const apply = (value, at) =>
-      setDues((prev) => prev.map((d) => (ids.has(d.id) ? { ...d, sent: value, sentAt: value ? at || d.sentAt : null } : d)));
+      setDues((prev) => prev.map((d) => (ids.has(d.id) ? { ...d, [field]: value, [atField]: value ? at || d[atField] : null } : d)));
     apply(sent, new Date().toISOString());
-    setSavingSent((prev) => new Set([...prev, ...ids]));
+    setSavingSent((prev) => new Set([...prev, ...keys]));
     try {
-      const res = await api.setDuesSent(
+      const res = await (field === "reminded" ? api.setDuesReminded : api.setDuesSent)(
         todo.map((d) => ({ studentId: d.studentId, enrollmentId: d.enrollmentId, periodStart: d.periodStart })),
         sent
       );
@@ -1058,7 +1062,7 @@ function InvoicesPage({ students, batches, settings, initialDues, initialTotals,
       apply(!sent);
       alert(err.message);
     } finally {
-      setSavingSent((prev) => new Set([...prev].filter((id) => !ids.has(id))));
+      setSavingSent((prev) => new Set([...prev].filter((key) => !keys.has(key))));
     }
   }
 
@@ -1190,6 +1194,7 @@ function InvoicesPage({ students, batches, settings, initialDues, initialTotals,
           <option value="all">All Status</option>
           <option value="outstanding">Left to pay</option>
           <option value="notSent">Invoice not sent yet</option>
+          <option value="notReminded">Reminder not sent yet</option>
           <option value="Due">Due (today to 2 days late)</option>
           <option value="Overdue">Overdue (3–6 days late)</option>
           <option value="Call">Call (7+ days late)</option>
@@ -1283,6 +1288,7 @@ function InvoicesPage({ students, batches, settings, initialDues, initialTotals,
           <span style={{ fontSize: 13, fontWeight: 700, color: BRAND.blue }}>{selected.size} selected</span>
           <button style={S.btn("success")} onClick={bulkMarkPaid}>✅ Mark Paid</button>
           <button style={S.btn("secondary")} onClick={() => markSent(filtered.filter((d) => selected.has(d.id)), true)}>📨 Mark Sent</button>
+          <button style={S.btn("secondary")} onClick={() => markSent(filtered.filter((d) => selected.has(d.id)), true, "reminded")}>🔔 Mark Reminder Sent</button>
           <button
             style={S.btn("danger")}
             onClick={() => deleteInvoices(filtered.filter((d) => selected.has(d.id) && d.status !== "Paid"))}
@@ -1344,6 +1350,7 @@ function InvoicesPage({ students, batches, settings, initialDues, initialTotals,
                   </th>
                   <th style={S.th}>Due Date</th>
                   <th style={{ ...S.th, textAlign: "center" }} title="Ticked once the invoice has been sent to the guardian">Sent</th>
+                  <th style={{ ...S.th, textAlign: "center" }} title="Ticked once a payment reminder has been sent to the guardian">Reminder sent</th>
                   <th style={S.th}>Actions</th>
                 </tr>
               </thead>
@@ -1403,10 +1410,20 @@ function InvoicesPage({ students, batches, settings, initialDues, initialTotals,
                       <input
                         type="checkbox"
                         checked={!!due.sent}
-                        disabled={savingSent.has(due.id)}
+                        disabled={savingSent.has(`sent:${due.id}`)}
                         onChange={(e) => markSent([due], e.target.checked)}
                         style={{ cursor: "pointer", width: 15, height: 15, accentColor: BRAND.green }}
                         title={due.sent && due.sentAt ? `Sent ${fmtDate(String(due.sentAt).slice(0, 10))}` : "Tick once the invoice has been sent"}
+                      />
+                    </td>
+                    <td style={{ ...S.td, textAlign: "center" }} data-label="Reminder sent">
+                      <input
+                        type="checkbox"
+                        checked={!!due.reminded}
+                        disabled={savingSent.has(`reminded:${due.id}`)}
+                        onChange={(e) => markSent([due], e.target.checked, "reminded")}
+                        style={{ cursor: "pointer", width: 15, height: 15, accentColor: BRAND.orange }}
+                        title={due.reminded && due.remindedAt ? `Reminder sent ${fmtDate(String(due.remindedAt).slice(0, 10))}` : "Tick once a payment reminder has been sent"}
                       />
                     </td>
                     <td style={S.td} data-label="Actions">
